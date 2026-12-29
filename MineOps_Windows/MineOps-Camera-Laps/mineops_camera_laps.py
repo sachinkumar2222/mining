@@ -432,29 +432,29 @@ EDITOR = r"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta na
 html,body{margin:0;min-height:100vh;background:radial-gradient(circle at top right,#162032 0%,#090a0c 55%) fixed}
 a,button,select{font:inherit;text-decoration:none}
 .topbar{border-bottom:1px solid var(--line);padding:12px 22px;display:flex;align-items:center;justify-content:space-between;gap:12px;background:rgba(12,14,18,.78);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);position:sticky;top:0;z-index:10;flex-wrap:wrap}
-.brand{display:inline-flex;align-items:center;gap:8px;background:#ffffff;color:#090a0c;padding:7px 14px;border-radius:8px;font-size:14px;font-weight:850;letter-spacing:.7px;text-transform:uppercase}
-.brand span{font-size:12px;color:#4b5563;font-weight:700;margin-left:4px}
-.back{border:1px solid rgba(255,255,255,.24);border-radius:8px;padding:8px 14px;background:rgba(255,255,255,.08);color:#ffffff;font-size:13px;font-weight:750;text-transform:uppercase}
+.brand{display:inline-flex;align-items:center;gap:8px;background:#ffffff;color:#090a0c;padding:8px 16px;border-radius:8px;font-size:16px;font-weight:850;letter-spacing:.7px;text-transform:uppercase}
+.brand span{font-size:13px;color:#4b5563;font-weight:700;margin-left:4px}
+.back{border:1px solid rgba(255,255,255,.24);border-radius:8px;padding:9px 16px;background:rgba(255,255,255,.08);color:#ffffff;font-size:14.5px;font-weight:750;text-transform:uppercase}
 .back:hover{background:rgba(255,255,255,.16)}
 main{max-width:1520px;margin:auto;padding:16px 22px 28px}
-.toolbar{background:var(--panel);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border:1px solid var(--line);border-radius:12px;padding:12px 16px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:12px}
-.controls{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-label{display:inline-flex;align-items:center;gap:8px;font-size:13px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.4px}
-select,button{border:1px solid rgba(255,255,255,.22);border-radius:8px;padding:8px 13px;background:rgba(10,14,22,.78);color:#ffffff;font-size:13.5px;font-weight:700;cursor:pointer}
-button{background:rgba(255,255,255,.10);text-transform:uppercase;letter-spacing:.4px;transition:background .15s,transform .1s}
+.toolbar{background:var(--panel);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border:1px solid var(--line);border-radius:12px;padding:14px 18px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:12px}
+.controls{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+label{display:inline-flex;align-items:center;gap:8px;font-size:14.5px;font-weight:750;color:var(--muted);text-transform:uppercase;letter-spacing:.4px}
+select,button{border:1px solid rgba(255,255,255,.24);border-radius:8px;padding:10px 15px;background:rgba(10,14,22,.82);color:#ffffff;font-size:15px;font-weight:750;cursor:pointer}
+button{background:rgba(255,255,255,.12);text-transform:uppercase;letter-spacing:.4px;transition:background .15s,transform .1s}
 button:hover:not(:disabled){background:rgba(255,255,255,.18);border-color:rgba(255,255,255,.4)}
 button:active:not(:disabled){transform:scale(.97)}
 #saveBtn{background:#22c55e;border-color:#22c55e;color:#ffffff;font-weight:800}
 #saveBtn:hover:not(:disabled){background:#16a34a}
-.legend{display:flex;gap:8px;flex-wrap:wrap;font-size:12px;font-weight:750}
-.dot{display:inline-flex;align-items:center;gap:5px;padding:4px 9px;border-radius:999px;background:rgba(255,255,255,.07);border:1px solid var(--line)}
-.dot i{width:9px;height:9px;border-radius:2px;display:inline-block}
-#msg{background:var(--panel);backdrop-filter:blur(12px);border:1px solid var(--line);border-radius:10px;padding:10px 15px;margin:0 0 14px;font-size:13.5px;font-weight:650;color:#e5e7eb;white-space:pre-wrap}
+.legend{display:flex;gap:8px;flex-wrap:wrap;font-size:13.5px;font-weight:750}
+.dot{display:inline-flex;align-items:center;gap:6px;padding:5px 11px;border-radius:999px;background:rgba(255,255,255,.08);border:1px solid var(--line)}
+.dot i{width:10px;height:10px;border-radius:2px;display:inline-block}
+#msg{background:var(--panel);backdrop-filter:blur(12px);border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin:0 0 14px;font-size:15px;font-weight:700;color:#ffffff;white-space:pre-wrap}
 .views{display:grid;grid-template-columns:1fr 1fr;gap:14px}
 .card{background:var(--panel);backdrop-filter:blur(14px);border:1px solid var(--line);border-radius:12px;overflow:hidden;box-shadow:0 10px 28px rgba(0,0,0,.32)}
-.card-head{padding:11px 16px;border-bottom:1px solid var(--line);background:var(--panel-2);display:flex;align-items:center;justify-content:space-between}
-.card-head h3{margin:0;font-size:14px;font-weight:800;letter-spacing:.5px;text-transform:uppercase;color:#ffffff}
-.card-head span{font-size:11.5px;font-weight:750;color:var(--muted);text-transform:uppercase}
+.card-head{padding:12px 16px;border-bottom:1px solid var(--line);background:var(--panel-2);display:flex;align-items:center;justify-content:space-between}
+.card-head h3{margin:0;font-size:16px;font-weight:800;letter-spacing:.5px;text-transform:uppercase;color:#ffffff}
+.card-head span{font-size:13px;font-weight:750;color:var(--muted);text-transform:uppercase}
 .canvas-wrap{padding:10px;background:rgba(0,0,0,.35)}
 canvas{display:block;width:100%;background:#090d14;touch-action:none;border-radius:8px;cursor:crosshair}
 @media(max-width:850px){.views{grid-template-columns:1fr}}
@@ -492,7 +492,7 @@ function draw(){
   if(!images[name])continue;
   for(const [k,b] of Object.entries(boxes)){
    ctx.strokeStyle={cross:'#ffbd30',cab:'#00cfff',bed:'#00ff75'}[k];ctx.lineWidth=3;ctx.strokeRect(...b);
-   ctx.fillStyle=ctx.strokeStyle;ctx.font='bold 18px sans-serif';ctx.fillText(k,b[0],Math.max(20,b[1]-4));ctx.fillRect(b[0]+b[2]-6,b[1]+b[3]-6,6,6);
+   ctx.fillStyle=ctx.strokeStyle;ctx.font='bold 22px sans-serif';ctx.fillText(k,b[0],Math.max(24,b[1]-6));ctx.fillRect(b[0]+b[2]-6,b[1]+b[3]-6,6,6);
   }
  }
 }
