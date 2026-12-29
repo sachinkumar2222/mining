@@ -604,9 +604,6 @@ setInterval(refresh,600);refresh();
                 ok, jpeg = cv2.imencode(".jpg", frame)
                 self.reply(200 if ok else 500, jpeg.tobytes() if ok else {"error": "Encoding failed"}, "image/jpeg" if ok else "application/json")
             elif url.path in ("/calibrate", "/zones", "/capture"):
-                if not self.local():
-                    self.reply(403, {"error": "Open calibration on the MineOps computer."})
-                    return
                 if url.path == "/calibrate":
                     self.reply(200, EDITOR.encode(), "text/html; charset=utf-8")
                 elif url.path == "/zones":
@@ -636,8 +633,9 @@ setInterval(refresh,600);refresh();
                 self.reply(404, {"error": "Not found"})
         def do_POST(self):
             origin = self.headers.get("Origin", "")
-            if self.path != "/zones" or not self.local() or origin not in (f"http://127.0.0.1:{net.truck_port}", f"http://localhost:{net.truck_port}"):
-                self.reply(403, {"error": "Use the local calibration page."})
+            host = self.headers.get("Host", "")
+            if self.path != "/zones" or (origin and host and origin != f"http://{host}"):
+                self.reply(403, {"error": "Invalid request origin."})
                 return
             try:
                 length = int(self.headers.get("Content-Length", "0"))
