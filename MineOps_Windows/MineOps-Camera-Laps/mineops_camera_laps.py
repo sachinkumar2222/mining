@@ -1,0 +1,747 @@
+"""Count one model truck per level using AMB82-MINI RTSP and a colored truck patch."""
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import mineops_urls as net
+import argparse
+import json
+import os
+import threading
+import time
+import uuid
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from queue import Queue, Full, Empty
+from pathlib import Path
+
+import cv2
+import numpy as np
+import requests
+
+LEVELS = ("1", "2", "3")
+
+
+class FinishGate:
+    """Require a clear view before accepting a stable truck detection."""
+
+    def __init__(self, confirm=0.12, clear=0.25):
+        self.confirm = confirm
+        self.clear = clear
+        self.reset()
+
+    def reset(self):
+        self.armed = False
+        self.present = None
+        self.since = None
+
+    def update(self, present, now):
+        if present != self.present:
+            self.present, self.since = present, now
+        elapsed = now - self.since
+        if not present and elapsed >= self.clear:
+            self.armed = True
+        if present and self.armed and elapsed >= self.confirm:
+            self.armed = False
+            return True
+        return False
+
+
+class LapStore:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.counts = dict.fromkeys(LEVELS, 0)
+        self.states = {}
+
+    def snapshot(self):
+        with self.lock:
+            return self.counts.copy()
+
+    def state_snapshot(self):
+        with self.lock:
+            return {k: v.copy() for k, v in self.states.items()}
+
+    def classify(self, level, state):
+        with self.lock:
+            self.states[level] = {"state": state, "at": datetime.now(timezone.utc).isoformat()}
+
+    def save(self, updated):
+        self.counts = updated
+
+    def merge(self, totals):
+        with self.lock:
+            updated = {key: max(self.counts[key], totals[key]) for key in LEVELS}
+            if updated != self.counts:
+                self.save(updated)
+
+    def count_lap(self, level):
+        with self.lock:
+            if self.counts[level] == 0xFFFFFFFF:
+                return
+            updated = self.counts.copy()
+            updated[level] += 1
+            self.save(updated)
+            print(f"Level {level}: {updated[level]} laps", flush=True)
+
+
+def open_camera(url):
+    return cv2.VideoCapture(url, cv2.CAP_FFMPEG, [
+        cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 5000,
+        cv2.CAP_PROP_READ_TIMEOUT_MSEC, 3000,
+    ])
+
+
+def finish_roi(frame, spec):
+    x, y, w, h = spec["roi"]
+    height, width = frame.shape[:2]
+    if [width, height] != spec["size"]:
+        raise ValueError("Stream resolution changed. Run calibration again.")
+    return frame[y:y+h, x:x+w]
+
+
+def marker_area(frame, spec):
+    hsv = cv2.cvtColor(finish_roi(frame, spec), cv2.COLOR_BGR2HSV)
+    hue = hsv[:, :, 0].astype(np.int16)
+    distance = np.abs(hue - spec["hue"])
+    hue_match = np.minimum(distance, 180 - distance) <= spec["hue_tolerance"]
+    mask = (hue_match & (hsv[:, :, 1] >= spec["min_saturation"])
+            & (hsv[:, :, 2] >= spec["min_value"])).astype(np.uint8)
+    _, _, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
+    return int(stats[1:, cv2.CC_STAT_AREA].max()) if len(stats) > 1 else 0
+
+
+def keyboard_roi(title, frame):
+    height, width = frame.shape[:2]
+    scale = min(1.0, 900 / width, 480 / height)
+    view_width = max(1, round(width * scale))
+    view_height = max(1, round(height * scale))
+    view = cv2.resize(frame, (view_width, view_height), interpolation=cv2.INTER_AREA)
+
+    w, h = max(1, view_width // 4), max(1, view_height // 4)
+    x, y = (view_width - w) // 2, (view_height - h) // 2
+    while True:
+        preview = view.copy()
+        cv2.rectangle(preview, (x, y), (x+w-1, y+h-1), (0, 255, 0), 2)
+        cv2.imshow(title, preview)
+        key = cv2.waitKey(0) & 0xFF
+        if key in (10, 13):
+            left = round(x * width / view_width)
+            top = round(y * height / view_height)
+            right = round((x+w) * width / view_width)
+            bottom = round((y+h) * height / view_height)
+            return left, top, right-left, bottom-top
+        if key == 27:
+            return 0, 0, 0, 0
+
+        move = {ord("a"): (-5, 0), ord("d"): (5, 0),
+                ord("w"): (0, -5), ord("s"): (0, 5)}
+        dx, dy = move.get(key, (0, 0))
+        x, y = x + dx, y + dy
+        if key in (ord("-"), ord("+"), ord("=")):
+            factor = 0.85 if key == ord("-") else 1.18
+            new_w = min(view_width, max(4, round(w * factor)))
+            new_h = min(view_height, max(4, round(h * factor)))
+            x, y = x + (w-new_w)//2, y + (h-new_h)//2
+            w, h = new_w, new_h
+        x = min(max(0, x), view_width-w)
+        y = min(max(0, y), view_height-h)
+
+
+def calibrate(config, path):
+    for level in LEVELS:
+        spec = config["levels"][level]
+        cap = open_camera(spec["rtsp"])
+        try:
+            ok, frame = cap.read()
+            if not ok:
+                raise RuntimeError(f"Level {level}: no RTSP frame.")
+        finally:
+            cap.release()
+        title = f"Level {level}"
+        print(f"{title}: Select a narrow finish zone. Press Enter.", flush=True)
+        roi = list(map(int, keyboard_roi(title, frame)))
+        if min(roi[2:]) <= 0:
+            raise RuntimeError("Finish zone selection cancelled.")
+        print(f"{title}: Select a small patch of the truck's distinct color. Press Enter.", flush=True)
+        x, y, w, h = map(int, keyboard_roi(title, frame))
+        cv2.destroyWindow(title)
+        if min(w, h) <= 0:
+            raise RuntimeError("Truck color selection cancelled.")
+        hsv = cv2.cvtColor(frame[y:y+h, x:x+w], cv2.COLOR_BGR2HSV)
+        saturated = hsv[(hsv[:, :, 1] >= 75) & (hsv[:, :, 2] >= 55)]
+        if len(saturated) == 0:
+            raise RuntimeError("Choose a saturated color patch, such as bright tape.")
+        hues = saturated[:, 0].astype(int)
+        dominant = int(np.bincount(hues, minlength=180).argmax())
+        spec.update(roi=roi, size=[frame.shape[1], frame.shape[0]], hue=dominant)
+    path.write_text(json.dumps(config, indent=2) + "\n")
+
+
+def bed_feature(frame, roi):
+    x, y, w, h = map(int, roi)
+    if min(w, h) < 4 or x < 0 or y < 0 or x+w > frame.shape[1] or y+h > frame.shape[0]:
+        raise ValueError("Invalid truck bed ROI")
+    crop = frame[y:y+h, x:x+w]
+    hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+    color = cv2.calcHist([hsv], [0, 1], None, [18, 8], [0, 180, 0, 256]).flatten()
+    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+    gradient = cv2.convertScaleAbs(cv2.Laplacian(gray, cv2.CV_32F))
+    texture = cv2.calcHist([gradient], [0], None, [16], [0, 256]).flatten()
+    color /= max(float(color.sum()), 1)
+    texture /= max(float(texture.sum()), 1)
+    return np.concatenate((color * .7, texture * .3)).astype("float32")
+
+
+def classify_bed(frame, spec):
+    if not spec or not all(k in spec for k in ("roi", "empty", "loaded", "size")):
+        return "UNKNOWN"
+    if spec["size"] != [frame.shape[1], frame.shape[0]]:
+        return "UNKNOWN"
+    feature = bed_feature(frame, spec["roi"])
+    distances = [cv2.compareHist(feature, np.asarray(spec[k], dtype="float32"), cv2.HISTCMP_BHATTACHARYYA)
+                 for k in ("empty", "loaded")]
+    if min(distances) > spec.get("max_distance", .65) or abs(distances[0]-distances[1]) < spec.get("margin", .08):
+        return "UNKNOWN"
+    return "EMPTY" if distances[0] < distances[1] else "LOADED"
+
+
+def capture_frame(url):
+    cap = open_camera(url)
+    try:
+        ok, frame = cap.read()
+        if not ok:
+            raise RuntimeError("Cannot read truck camera")
+        return frame
+    finally:
+        cap.release()
+
+
+def select_region(title, frame):
+    roi = tuple(map(int, cv2.selectROI(title, frame, showCrosshair=True, fromCenter=False)))
+    cv2.destroyWindow(title)
+    if min(roi[2:]) < 4:
+        raise RuntimeError("Selection cancelled")
+    return roi
+
+
+def calibrate_load(config, path, dump=False):
+    targets = ["dump"] if dump else list(LEVELS)
+    for level in targets:
+        base = config if dump else config["levels"][level]
+        url = config.get("rtsp") or base["rtsp"]
+        input(f"Position an EMPTY truck at {'the dump zone' if dump else 'Level '+level+' crossing'}. Press Enter to capture: ")
+        empty = capture_frame(url)
+        if dump:
+            marker = select_region("Select truck cab color", empty)
+            x, y, w, h = marker
+            hsv = cv2.cvtColor(empty[y:y+h, x:x+w], cv2.COLOR_BGR2HSV)
+            hues = hsv[:, :, 0][(hsv[:, :, 1] >= 80) & (hsv[:, :, 2] >= 60)]
+            if not len(hues):
+                raise RuntimeError("Choose a saturated cab color")
+            marker_spec = {"roi": list(marker), "size": [empty.shape[1], empty.shape[0]],
+                           "hue": int(np.bincount(hues, minlength=180).argmax()),
+                           "hue_tolerance": 12, "min_saturation": 80, "min_value": 60, "min_area": 30}
+        roi = select_region("Select truck bed interior", empty)
+        ef = bed_feature(empty, roi)
+        input("Position a LOADED truck at the SAME location. Press Enter to capture: ")
+        loaded = capture_frame(url)
+        if loaded.shape[:2] != empty.shape[:2]:
+            raise RuntimeError("Camera resolution changed")
+        lf = bed_feature(loaded, roi)
+        distance = cv2.compareHist(ef, lf, cv2.HISTCMP_BHATTACHARYYA)
+        print(f"Empty/loaded sample distance: {distance:.3f}", flush=True)
+        if distance < .12:
+            raise RuntimeError("Samples look too similar. Select a clearer bed area and repeat.")
+        spec = {"roi": list(roi), "size": [empty.shape[1], empty.shape[0]],
+                "empty": ef.tolist(), "loaded": lf.tolist(), "margin": .08, "max_distance": .65}
+        if dump:
+            config["dump_zone"] = {"enabled": True, "marker": marker_spec, "bed": spec}
+        else:
+            base["bed"] = spec
+    path.write_text(json.dumps(config, indent=2) + "\n")
+    print("Saved calibration to", path, flush=True)
+
+
+class PassClassifier:
+    def __init__(self, clear=.25, confirm=.15):
+        self.clear, self.confirm = clear, confirm
+        self.reset()
+
+    def reset(self):
+        self.armed = False
+        self.present = False
+        self.last_clear = None
+        self.candidate = None
+        self.since = None
+
+    def update(self, present, state, now):
+        if not present:
+            if self.present or self.last_clear is None:
+                self.last_clear = now
+            self.present = False
+            self.candidate = None
+            self.since = None
+            if now - self.last_clear >= self.clear:
+                self.armed = True
+            return None
+        self.present = True
+        self.last_clear = None
+        if state == "UNKNOWN":
+            self.candidate = None
+            self.since = None
+            return None
+        if state != self.candidate:
+            self.candidate, self.since = state, now
+        if self.armed and now - self.since >= self.confirm:
+            self.armed = False
+            return state
+        return None
+
+
+class DumpGate:
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.loaded = False
+        self.fired = False
+        self.candidate = None
+        self.since = 0
+        self.clear_since = None
+
+    def update(self, present, state, now):
+        if not present:
+            if self.clear_since is None:
+                self.clear_since = now
+            if now - self.clear_since >= .35:
+                self.reset()
+            return False
+        self.clear_since = None
+        if state != self.candidate:
+            self.candidate, self.since = state, now
+        if state == "LOADED" and now - self.since >= .15:
+            self.loaded = True
+        if state == "EMPTY" and self.loaded and not self.fired and now - self.since >= .25:
+            self.fired = True
+            return True
+        return False
+
+
+def send_loading_events(config, token, stop, events):
+    url = config["api_url"].rsplit("/", 1)[0] + "/truck-dump"
+    while not stop.is_set():
+        try:
+            detected_at, event_id = events.get(timeout=0.2)
+        except Empty:
+            continue
+        if time.monotonic() - detected_at > 2:
+            continue
+        while not stop.is_set() and time.monotonic() - detected_at <= 2:
+            try:
+                response = requests.post(url, json={"device_id": config["device_id"],
+                                                   "event_id": event_id},
+                                         headers={"X-Device-Token": token}, timeout=(0.4, 0.6))
+                response.raise_for_status()
+                print("[DUMP] Three-second truck pause requested.", flush=True)
+                break
+            except requests.RequestException as exc:
+                print(f"[DUMP] Pause request failed: {exc}", flush=True)
+                stop.wait(.15)
+
+
+def watch_camera(config, store, stop, previews, preview_lock, events):
+    levels = config["levels"]
+    gates = {level: PassClassifier() for level in LEVELS}
+    dump_gate = DumpGate()
+    revision = None
+    while not stop.is_set():
+        cap = None
+        try:
+            cap = open_camera(config.get("rtsp") or levels["1"]["rtsp"])
+            previous_frame = None
+            for gate in gates.values():
+                gate.reset()
+            dump_gate.reset()
+            while not stop.is_set() and cap.isOpened():
+                ok, frame = cap.read()
+                if not ok:
+                    break
+                now = time.monotonic()
+                if previous_frame is not None and now - previous_frame > .75:
+                    for gate in gates.values():
+                        gate.reset()
+                    dump_gate.reset()
+                previous_frame = now
+                if revision != config.get("_revision", 0):
+                    revision = config.get("_revision", 0)
+                    levels = config["levels"]
+                    for gate in gates.values():
+                        gate.reset()
+                    dump_gate.reset()
+                dump = config.get("dump_zone", {})
+                live = {}
+                preview = frame.copy()
+                for level in LEVELS:
+                    spec = levels[level]
+                    present = marker_area(frame, spec) >= spec["min_area"]
+                    state = classify_bed(frame, spec.get("bed")) if present else "UNKNOWN"
+                    live[level] = state if present else "NO TRUCK"
+                    accepted = gates[level].update(present, state, now)
+                    if accepted:
+                        store.classify(level, accepted)
+                        if accepted == "LOADED":
+                            store.count_lap(level)
+                    x, y, w, h = spec["roi"]
+                    color = (40, 210, 40) if state == "LOADED" else (0, 180, 255)
+                    cv2.rectangle(preview, (x, y), (x+w, y+h), color, 2)
+                    label = f"L{level} {state if present else '-'} | {store.snapshot()[level]}"
+                    cv2.putText(preview, label, (x, max(18, y-6)), cv2.FONT_HERSHEY_SIMPLEX, .55, color, 2)
+                if dump.get("enabled") and dump.get("marker") and dump.get("bed"):
+                    marker = dump["marker"]
+                    present = marker_area(frame, marker) >= marker["min_area"]
+                    state = classify_bed(frame, dump["bed"]) if present else "UNKNOWN"
+                    if dump_gate.update(present, state, now) and events is not None:
+                        try:
+                            events.put_nowait((now, uuid.uuid4().hex))
+                        except Full:
+                            print("[DUMP] Event queue full.", flush=True)
+                    x, y, w, h = marker["roi"]
+                    cv2.rectangle(preview, (x, y), (x+w, y+h), (255, 180, 0), 2)
+                    cv2.putText(preview, "Dump " + state, (x, max(18, y-6)),
+                                cv2.FONT_HERSHEY_SIMPLEX, .55, (255, 180, 0), 2)
+                with preview_lock:
+                    previews["1-3"] = preview
+                    previews["raw"] = (now, frame.copy())
+                    previews["live"] = live
+        except (ValueError, cv2.error) as exc:
+            print(f"Camera: {exc}", flush=True)
+        finally:
+            if cap is not None:
+                cap.release()
+            with preview_lock:
+                previews.clear()
+        if not stop.is_set():
+            print("Camera: reconnecting RTSP", flush=True)
+            stop.wait(2)
+
+
+EDITOR = '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">\n<title>Truck detection calibration</title>\n<style>\nbody{font:16px system-ui;background:#eef4fa;color:#17324d;margin:20px}main{max-width:1200px;margin:auto}\nbutton,select{font:inherit;padding:8px;margin:4px;border:1px solid #94a9ba;border-radius:7px;background:white;color:inherit}\ncanvas{width:100%;background:#263746;touch-action:none;border-radius:8px}.views{display:grid;grid-template-columns:1fr 1fr;gap:12px}\n#msg{background:white;padding:12px;border-radius:8px;white-space:pre-wrap}a{color:#145a91}\n@media(max-width:800px){.views{grid-template-columns:1fr}}\n</style><main><a href="/">← Truck detection</a><h2>Adjust truck zones</h2>\n<p>Stop the model trucks before calibration. Choose a zone and capture an empty truck at its crossing. Draw the crossing, cab patch and bed interior on the left image. Drag inside a selected box to move it, or drag its bottom-right corner to resize. Capture a loaded truck at the same position, then save.</p>\n<label>Zone <select id="zone"><option value="1">Level 1</option><option value="2">Level 2</option><option value="3">Level 3</option><option value="dump">Dump zone</option></select></label>\n<button id="emptyBtn">1. Capture empty</button>\n<label>Draw <select id="kind"><option value="cross">Crossing</option><option value="cab">Cab color</option><option value="bed">Bed interior</option></select></label>\n<button id="loadBtn">2. Capture loaded</button><button id="saveBtn">3. Save zone</button>\n<p id="msg">Select a zone and capture an empty truck.</p>\n<div class="views"><section><h3>Empty — draw here</h3><canvas id="e" width="1280" height="720"></canvas></section>\n<section><h3>Loaded</h3><canvas id="l" width="1280" height="720"></canvas></section></div></main>\n<script>\nconst $=id=>document.getElementById(id), E=$(\'e\'), L=$(\'l\');\nlet images={}, boxes={}, start=null, busy=false, saved={};\nfunction msg(t){$(\'msg\').textContent=t}\nfunction draw(){\n for(const [name,c] of [[\'empty\',E],[\'loaded\',L]]){\n  const ctx=c.getContext(\'2d\');ctx.clearRect(0,0,c.width,c.height);\n  if(images[name])ctx.drawImage(images[name],0,0);\n  if(!images[name])continue;\n  for(const [k,b] of Object.entries(boxes)){\n   ctx.strokeStyle={cross:\'#ffbd30\',cab:\'#00cfff\',bed:\'#00ff75\'}[k];ctx.lineWidth=3;ctx.strokeRect(...b);\n   ctx.fillStyle=ctx.strokeStyle;ctx.font=\'bold 18px sans-serif\';ctx.fillText(k,b[0],Math.max(20,b[1]-4));ctx.fillRect(b[0]+b[2]-6,b[1]+b[3]-6,6,6);\n  }\n }\n}\nfunction reset(){\n images={};start=null;boxes=structuredClone(saved[$(\'zone\').value]||{});\n $(\'kind\').value=$(\'zone\').value===\'dump\'?\'cab\':\'cross\';\n $(\'kind\').options[0].disabled=$(\'zone\').value===\'dump\';draw();msg(\'Capture an empty truck. Existing boxes appear on capture.\');\n}\n$(\'zone\').onchange=reset;\nfunction pt(ev){let r=E.getBoundingClientRect();return [\n Math.max(0,Math.min(E.width-1,Math.round((ev.clientX-r.left)*E.width/r.width))),\n Math.max(0,Math.min(E.height-1,Math.round((ev.clientY-r.top)*E.height/r.height)))];}\nE.onpointerdown=ev=>{\n if(!images.empty||busy)return;\n const p=pt(ev), k=$(\'kind\').value, b=boxes[k];\n let mode=\'draw\';\n if(b&&Math.abs(p[0]-(b[0]+b[2]))<18&&Math.abs(p[1]-(b[1]+b[3]))<18)mode=\'resize\';\n else if(b&&p[0]>=b[0]&&p[0]<=b[0]+b[2]&&p[1]>=b[1]&&p[1]<=b[1]+b[3])mode=\'move\';\n start={p,mode,b:b?b.slice():null,k};E.setPointerCapture(ev.pointerId);\n};\nE.onpointermove=ev=>{\n if(!start)return;const p=pt(ev),{b,mode,k}=start, q=start.p;\n if(mode===\'move\')boxes[k]=[\n  Math.max(0,Math.min(E.width-b[2],b[0]+p[0]-q[0])),\n  Math.max(0,Math.min(E.height-b[3],b[1]+p[1]-q[1])),b[2],b[3]];\n else if(mode===\'resize\')boxes[k]=[b[0],b[1],Math.max(4,p[0]-b[0]),Math.max(4,p[1]-b[1])];\n else boxes[k]=[Math.min(q[0],p[0]),Math.min(q[1],p[1]),Math.abs(p[0]-q[0]),Math.abs(p[1]-q[1])];\n draw();\n};\nE.onpointerup=E.onpointercancel=()=>{start=null};\nasync function capture(name){\n if(busy)return;if(name===\'loaded\'&&!images.empty){msg(\'Capture empty first.\');return}\n busy=true;msg(\'Capturing...\');\n try{let im=new Image();im.src=\'/capture?kind=\'+name+\'&t=\'+Date.now();await im.decode();\n  if(name===\'empty\')images.loaded=null;\n  if(name===\'loaded\'&&(im.width!==E.width||im.height!==E.height))throw Error(\'Resolution changed. Capture empty again.\');\n  images[name]=im;E.width=L.width=im.width;E.height=L.height=im.height;draw();\n  msg(name===\'empty\'?\'Draw crossing, cab color and bed interior. Then capture loaded.\':\'Compare both images and save.\');\n }catch(err){msg(\'Capture failed. Check camera and try again.\')}finally{busy=false}\n}\n$(\'emptyBtn\').onclick=()=>capture(\'empty\');$(\'loadBtn\').onclick=()=>capture(\'loaded\');\n$(\'saveBtn\').onclick=async()=>{\n if(busy)return;let zone=$(\'zone\').value;\n let required=zone===\'dump\'?[\'cab\',\'bed\']:[\'cross\',\'cab\',\'bed\'];\n if(!images.empty||!images.loaded||required.some(k=>!boxes[k]||Math.min(...boxes[k].slice(2))<4)){\n  msg(\'Capture both images and draw all required boxes.\');return}\n busy=true;\n try{let r=await fetch(\'/zones\',{method:\'POST\',headers:{\'Content-Type\':\'application/json\'},\n  body:JSON.stringify({zone,boxes,width:E.width,height:E.height})});\n let v=await r.json();if(!r.ok)throw Error(v.error);saved[zone]=structuredClone(boxes);\n msg(\'Saved. Sample distance \'+v.distance.toFixed(3)+\'. Choose the next zone.\');\n }catch(err){msg(err.message)}finally{busy=false}\n};\nfetch(\'/zones\').then(r=>r.json()).then(v=>{saved=v;reset()}).catch(reset);\n</script>\n'
+
+def start_feed_server(previews, lock, store, config, config_path):
+    from urllib.parse import urlsplit, parse_qs
+    import shutil
+    captures = {}
+    edit_lock = threading.Lock()
+
+    def zone_boxes():
+        result = {}
+        for level in LEVELS:
+            spec = config["levels"][level]
+            b = {}
+            if "roi" in spec:
+                b["cross"] = spec["roi"]
+            if "cab_roi" in spec:
+                b["cab"] = spec["cab_roi"]
+            if spec.get("bed"):
+                b["bed"] = spec["bed"]["roi"]
+            result[level] = b
+        dump = config.get("dump_zone", {})
+        result["dump"] = {}
+        if dump.get("marker"):
+            result["dump"]["cab"] = dump["marker"]["roi"]
+        if dump.get("bed"):
+            result["dump"]["bed"] = dump["bed"]["roi"]
+        return result
+
+    def save_zones(data):
+        zone = data.get("zone")
+        if zone not in (*LEVELS, "dump") or not all(k in captures for k in ("empty", "loaded")):
+            raise ValueError("Capture empty and loaded images first.")
+        empty, loaded = captures["empty"], captures["loaded"]
+        height, width = empty.shape[:2]
+        if loaded.shape[:2] != empty.shape[:2] or [data.get("width"), data.get("height")] != [width, height]:
+            raise ValueError("Resolution changed. Capture both images again.")
+        def box(key):
+            b = data.get("boxes", {}).get(key)
+            if not isinstance(b, list) or len(b) != 4 or any(type(n) is not int for n in b):
+                raise ValueError("Draw the " + key + " box.")
+            x,y,w,h = b
+            if min(w,h) < 4 or min(x,y) < 0 or x+w > width or y+h > height:
+                raise ValueError("Invalid " + key + " box.")
+            return b
+        cab = box("cab")
+        x,y,w,h = cab
+        hsv = cv2.cvtColor(empty[y:y+h,x:x+w], cv2.COLOR_BGR2HSV)
+        hues = hsv[:,:,0][(hsv[:,:,1] >= 80) & (hsv[:,:,2] >= 60)]
+        if not len(hues):
+            raise ValueError("Select a bright, saturated cab color patch.")
+        hue = int(np.bincount(hues, minlength=180).argmax())
+        roi = box("bed")
+        ef, lf = bed_feature(empty, roi), bed_feature(loaded, roi)
+        distance = float(cv2.compareHist(ef, lf, cv2.HISTCMP_BHATTACHARYYA))
+        if distance < .12:
+            raise ValueError(f"Samples too similar ({distance:.3f}). Recapture or redraw the bed.")
+        bed = {"roi": roi, "size": [width,height], "empty": ef.tolist(),
+               "loaded": lf.tolist(), "margin": .08, "max_distance": .65}
+        marker = {"roi": cab, "size": [width,height], "hue": hue,
+                  "hue_tolerance": 12, "min_saturation": 80, "min_value": 60, "min_area": 30}
+        updated = json.loads(json.dumps(config))
+        if zone == "dump":
+            updated["dump_zone"] = {"enabled": True, "marker": marker, "bed": bed}
+        else:
+            cross = box("cross")
+            spec = updated["levels"][zone]
+            spec.update(marker)
+            spec.update(roi=cross, cab_roi=cab, bed=bed)
+        backup = config_path.with_suffix(config_path.suffix + ".before-zone-editor")
+        if not backup.exists():
+            shutil.copy2(config_path, backup)
+        temp = config_path.with_suffix(config_path.suffix + ".tmp")
+        # Runtime revision is not part of the saved configuration.
+        updated.pop("_revision", None)
+        temp.write_text(json.dumps(updated, indent=2) + "\n")
+        temp.replace(config_path)
+        updated["_revision"] = config.get("_revision", 0) + 1
+        config.update(updated)
+        captures.clear()
+        return {"distance": distance}
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+        def reply(self, code, body, mime="application/json"):
+            if not isinstance(body, bytes):
+                body = json.dumps(body).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", mime)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            try:
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+        def local(self):
+            return self.client_address[0] in ("127.0.0.1", "::1")
+        def do_GET(self):
+            url = urlsplit(self.path)
+            if url.path == "/":
+                body = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>TruckWatch · Lap Detection</title>
+<style>
+:root{color-scheme:dark;--panel:rgba(15,23,42,.38);--panel-2:rgba(15,23,42,.48);--line:rgba(255,255,255,.18);--muted:rgba(255,255,255,.78);--green:#22c55e;--red:#ef4444;font:15px/1.5 Inter,system-ui,-apple-system,"Segoe UI",sans-serif;color:#ffffff}
+*{box-sizing:border-box}
+html,body{margin:0;background:transparent !important;text-shadow:0 1px 3px rgba(0,0,0,.85)}
+a,button{cursor:pointer;text-decoration:none}
+.topbar{border-bottom:1px solid var(--line);padding:12px 20px;display:flex;align-items:center;justify-content:space-between;gap:12px;background:rgba(15,23,42,.35);backdrop-filter:blur(14px) saturate(160%);-webkit-backdrop-filter:blur(14px) saturate(160%);position:sticky;top:0;z-index:10;flex-wrap:wrap}
+.brand{display:inline-flex;align-items:center;gap:8px;background:#ffffff;color:#090a0c;padding:7px 14px;border-radius:8px;font-size:14px;font-weight:850;letter-spacing:.7px;text-transform:uppercase;text-shadow:none}
+.brand span{font-size:12px;color:#4b5563;font-weight:700;margin-left:4px}
+.topright{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.btn{border:1px solid rgba(255,255,255,.25);border-radius:8px;padding:8px 14px;background:rgba(15,23,42,.48);backdrop-filter:blur(10px);color:#ffffff;font-size:13px;font-weight:750;letter-spacing:.4px;text-transform:uppercase}
+.btn:hover{background:rgba(255,255,255,.15);border-color:rgba(255,255,255,.4)}
+.btn.primary{background:#ffffff;color:#090a0c;border-color:#ffffff;text-shadow:none}
+.pill{font-size:12px;font-weight:800;padding:7px 12px;border-radius:8px;border:1px solid var(--line);background:var(--panel);backdrop-filter:blur(10px);text-transform:uppercase}
+.pill.live{border-color:rgba(34,197,94,.45);background:rgba(16,185,129,.18);color:#bbf7d0}
+.pill.off{border-color:rgba(239,68,68,.5);background:rgba(239,68,68,.2);color:#fecaca}
+main{max-width:1500px;margin:auto;padding:14px 20px 24px}
+.grid{display:grid;grid-template-columns:1.55fr 1fr;gap:14px;align-items:start}
+.card{background:var(--panel);backdrop-filter:blur(16px) saturate(180%);-webkit-backdrop-filter:blur(16px) saturate(180%);border:1px solid var(--line);border-radius:12px;overflow:hidden;box-shadow:0 10px 30px -5px rgba(0,0,0,.3)}
+.card-head{padding:11px 16px;display:flex;align-items:center;justify-content:space-between;gap:10px;border-bottom:1px solid var(--line);background:var(--panel-2)}
+.card-head h2{margin:0;font-size:14.5px;font-weight:800;letter-spacing:.5px;text-transform:uppercase}
+.badge{font-size:11.5px;font-weight:800;padding:4px 9px;border-radius:6px;background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.22);text-transform:uppercase}
+.feed{position:relative;aspect-ratio:16/9;background:rgba(0,0,0,.35);display:grid;place-items:center;overflow:hidden}
+.feed img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+.empty{text-align:center;color:var(--muted);padding:20px;font-size:14px;font-weight:600}
+.empty b{display:block;font-size:28px;margin-bottom:6px;opacity:.65}
+table{width:100%;border-collapse:collapse}
+th{text-align:left;padding:11px 16px;font-size:12.5px;font-weight:800;color:var(--muted);background:rgba(255,255,255,.02);border-bottom:1px solid var(--line);text-transform:uppercase;letter-spacing:.5px}
+td{padding:12px 16px;font-size:14.5px;font-weight:750;border-bottom:1px solid var(--line);font-variant-numeric:tabular-nums}
+tr:last-child td{border-bottom:0}
+.laps{font-size:18px;font-weight:850;color:#ffffff}
+.state-tag{display:inline-block;padding:3px 9px;border-radius:6px;font-size:12px;font-weight:800;text-transform:uppercase;background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.2)}
+@media(max-width:900px){.grid{grid-template-columns:1fr}}
+</style></head><body>
+<header class="topbar"><div class="brand">TruckWatch <span>Haulage · Laps</span></div><div class="topright"><span id="conn" class="pill off">● Connecting…</span><a class="btn primary" href="/calibrate">Adjust Zones</a></div></header>
+<main><div class="grid">
+<section class="card"><div class="card-head"><h2>Live Truck Camera</h2><span class="badge" id="cam-badge">RTSP</span></div><div class="feed"><div id="empty" class="empty"><b>◎</b>Waiting for camera feed…</div><img id="feed" alt="Truck feed" hidden></div></section>
+<section class="card"><div class="card-head"><h2>Level Status &amp; Laps</h2><span class="badge">LEVELS 1–3</span></div><table><thead><tr><th>Zone</th><th>Laps</th><th>State</th></tr></thead><tbody id="rows"><tr><td colspan="3" style="text-align:center;color:var(--muted)">Loading…</td></tr></tbody></table></section>
+</div></main>
+<script>
+const $=id=>document.getElementById(id);
+async function refresh(){
+  try{
+    const r=await fetch('/status',{cache:'no-store'});if(!r.ok)throw Error();
+    const s=await r.json();
+    $('conn').textContent='● Detector Online';$('conn').className='pill live';
+    const tbody=$('rows');tbody.replaceChildren();
+    for(const [k,v] of Object.entries(s.laps||{})){
+      const tr=document.createElement('tr');
+      const td1=document.createElement('td');td1.textContent='Level '+k;
+      const td2=document.createElement('td');td2.className='laps';td2.textContent=v;
+      const td3=document.createElement('td');const sp=document.createElement('span');sp.className='state-tag';sp.textContent=(s.live&&s.live[k])||'Waiting';td3.appendChild(sp);
+      tr.append(td1,td2,td3);tbody.appendChild(tr);
+    }
+  }catch{$('conn').textContent='● Detector Offline';$('conn').className='pill off';}
+  try{
+    const fr=await fetch('/frame.jpg?t='+Date.now(),{cache:'no-store'});if(!fr.ok)throw Error();
+    const url=URL.createObjectURL(await fr.blob()),img=$('feed'),old=img.dataset.url;
+    img.src=url;img.dataset.url=url;img.hidden=false;$('empty').hidden=true;
+    $('cam-badge').textContent='LIVE';
+    if(old)URL.revokeObjectURL(old);
+  }catch{$('feed').hidden=true;$('empty').hidden=false;$('empty').innerHTML='<b>◎</b>Camera unavailable (check RTSP)';$('cam-badge').textContent='OFFLINE';}
+}
+setInterval(refresh,600);refresh();
+</script></body></html>"""
+                self.reply(200, body.encode(), "text/html; charset=utf-8")
+            elif url.path == "/status":
+                with lock:
+                    live = previews.get("live", {}).copy()
+                self.reply(200, {"laps": store.snapshot(), "live": live})
+            elif url.path == "/frame.jpg":
+                with lock:
+                    frame = previews.get("1-3")
+                if frame is None:
+                    self.reply(503, {"error": "Camera unavailable"})
+                    return
+                ok, jpeg = cv2.imencode(".jpg", frame)
+                self.reply(200 if ok else 500, jpeg.tobytes() if ok else {"error": "Encoding failed"}, "image/jpeg" if ok else "application/json")
+            elif url.path in ("/calibrate", "/zones", "/capture"):
+                if not self.local():
+                    self.reply(403, {"error": "Open calibration on the MineOps computer."})
+                    return
+                if url.path == "/calibrate":
+                    self.reply(200, EDITOR.encode(), "text/html; charset=utf-8")
+                elif url.path == "/zones":
+                    with edit_lock:
+                        self.reply(200, zone_boxes())
+                else:
+                    kind = parse_qs(url.query).get("kind", [""])[0]
+                    if kind not in ("empty", "loaded"):
+                        self.reply(400, {"error": "Invalid capture type"})
+                        return
+                    with lock:
+                        raw = previews.get("raw")
+                        frame = raw[1].copy() if raw and time.monotonic()-raw[0] < 3 else None
+                    if frame is None:
+                        self.reply(503, {"error": "Camera unavailable"})
+                        return
+                    with edit_lock:
+                        if kind == "empty":
+                            captures.clear()
+                        elif "empty" not in captures:
+                            self.reply(400, {"error": "Capture empty first"})
+                            return
+                        captures[kind] = frame
+                    ok, jpeg = cv2.imencode(".jpg", frame)
+                    self.reply(200 if ok else 500, jpeg.tobytes() if ok else {"error": "Encoding failed"}, "image/jpeg" if ok else "application/json")
+            else:
+                self.reply(404, {"error": "Not found"})
+        def do_POST(self):
+            origin = self.headers.get("Origin", "")
+            if self.path != "/zones" or not self.local() or origin not in (f"http://127.0.0.1:{net.truck_port}", f"http://localhost:{net.truck_port}"):
+                self.reply(403, {"error": "Use the local calibration page."})
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 < length <= 8192:
+                    raise ValueError("Invalid request size.")
+                data = json.loads(self.rfile.read(length))
+                with edit_lock:
+                    result = save_zones(data)
+                self.reply(200, result)
+            except (ValueError, KeyError, TypeError, OSError, cv2.error) as exc:
+                self.reply(400, {"error": str(exc)})
+    server = ThreadingHTTPServer(("0.0.0.0", net.truck_port), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+def upload(config, token, totals, states=None):
+    response = requests.post(
+        config["api_url"],
+        json={"device_id": config["device_id"], "laps": totals, **({"truck_states": states} if states is not None else {})},
+        headers={"X-Device-Token": token},
+        timeout=(3, 5),
+    )
+    response.raise_for_status()
+    return {str(row["level"]): row["count"] for row in response.json()["laps"]}
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--config", type=Path, default=Path("truck_laps.json"))
+    parser.add_argument("--calibrate", action="store_true")
+    parser.add_argument("--calibrate-load", action="store_true")
+    parser.add_argument("--calibrate-dump", action="store_true")
+    parser.add_argument("--preview", action="store_true", help="Show the finish zones. Press Q to quit.")
+    args = parser.parse_args()
+    config = net.truck_config(json.loads(args.config.read_text()))
+    if args.calibrate_load or args.calibrate_dump:
+        calibrate_load(config, args.config, dump=args.calibrate_dump)
+        return
+    if args.calibrate:
+        calibrate(config, args.config)
+        return
+    for level in LEVELS:
+        if "roi" not in config["levels"][level]:
+            parser.error(f"Level {level} needs --calibrate first.")
+    token = os.getenv("MINEOPS_DEVICE_TOKEN")
+    if not token:
+        parser.error("Set MINEOPS_DEVICE_TOKEN to the existing MineOps device token.")
+    store = LapStore()
+    # Reconcile existing server totals before any new crossings are counted.
+    try:
+        store.merge(upload(config, token, store.snapshot()))
+    except (requests.RequestException, ValueError, KeyError) as exc:
+        parser.error(f"Cannot synchronize with MineOps at startup: {exc}")
+
+    stop = threading.Event()
+    events = Queue(maxsize=1)
+    previews = {}
+    preview_lock = threading.Lock()
+    workers = [threading.Thread(
+        target=watch_camera, args=(config, store, stop, previews, preview_lock, events),
+        daemon=True
+    )]
+    if events is not None:
+        workers.append(threading.Thread(target=send_loading_events,
+                                        args=(config, token, stop, events), daemon=True))
+    last_upload = store.snapshot()
+    last_states = store.state_snapshot()
+    server = start_feed_server(previews, preview_lock, store, config, args.config.resolve())
+    for worker in workers:
+        worker.start()
+    next_upload = 0
+    try:
+        while True:
+            now = time.monotonic()
+            totals = store.snapshot()
+            states = store.state_snapshot()
+            if now >= next_upload and (totals != last_upload or states != last_states):
+                next_upload = now + 1
+                try:
+                    store.merge(upload(config, token, totals, states))
+                    last_upload = totals
+                    last_states = states
+                except (requests.RequestException, ValueError, KeyError) as exc:
+                    print(f"MineOps upload will retry: {exc}", flush=True)
+            if args.preview:
+                with preview_lock:
+                    frames = previews.copy()
+                for level, frame in frames.items():
+                    cv2.imshow(f"Truck level {level}", frame)
+                if cv2.waitKey(1) & 0xFF == ord("q"):
+                    break
+            stop.wait(0.05)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        stop.set()
+        server.shutdown()
+        server.server_close()
+        for worker in workers:
+            worker.join(timeout=6)
+        if previews is not None:
+            cv2.destroyAllWindows()
+
+
+if __name__ == "__main__":
+    main()

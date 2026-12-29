@@ -1,0 +1,24 @@
+# Edit in Notepad, save, then restart MineOps. Keep this file private.
+[Cameras]
+truck = rtsp://10.10.10.204:554
+stone = rtsp://10.10.10.210:554
+# Optional viewer feeds. Paste full RTSP links including any stream paths.
+heap =
+whole_mine =
+
+[Services]
+# Local dashboard port also sets the default ESP32 and truck upload ports.
+dashboard_port = 5002
+# Local detectors start automatically. Other hosts are treated as external services.
+stone_detector = http://127.0.0.1:8080
+truck_detector = http://127.0.0.1:5505
+# Blank uses local dashboard /api. For a different server include /api.
+truck_upload_base =
+calibration_port = 8765
+
+[ESP32]
+# Windows PC LAN address. Leave api_base blank to use http://PC_IP:dashboard_port/api
+pc_ip = 10.10.10.211
+# Optional full override including /api
+api_base =
+# After changing ESP32 settings run Apply_URLs.bat and upload the sketch again.

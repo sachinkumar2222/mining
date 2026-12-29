@@ -1,0 +1,20 @@
+services:
+  mineops:
+    build: .
+    container_name: mineops
+    restart: unless-stopped
+    ports:
+      - "${DASHBOARD_PORT:-5002}:5002"
+      - "${STONE_PORT:-8080}:8080"
+      - "${TRUCK_PORT:-5505}:5505"
+    volumes:
+      - ./MineOps/mineops_data:/app/MineOps/mineops_data
+      - ./logs:/app/logs
+      - ./URLs_and_IPs.txt:/app/URLs_and_IPs.txt
+      - ./recovery_settings.json:/app/recovery_settings.json
+      - ./MineOps-Stone/roi.json:/app/MineOps-Stone/roi.json
+      - ./MineOps-Camera-Laps/truck_laps.json:/app/MineOps-Camera-Laps/truck_laps.json
+      - ./MineOps-Camera-Laps/truck_load_zones.json:/app/MineOps-Camera-Laps/truck_load_zones.json
+      - ./MineOps-Camera-Laps/truck_load_zone.json:/app/MineOps-Camera-Laps/truck_load_zone.json
+      - ./MineOps-Camera-Laps/truck_load_counter.json:/app/MineOps-Camera-Laps/truck_load_counter.json
+      - ./MineOps-Camera-Laps/truck_zone_counters.json:/app/MineOps-Camera-Laps/truck_zone_counters.json
