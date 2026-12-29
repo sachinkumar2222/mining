@@ -621,8 +621,15 @@ def start_feed_server(previews, lock, store, config, config_path):
         temp = config_path.with_suffix(config_path.suffix + ".tmp")
         # Runtime revision is not part of the saved configuration.
         updated.pop("_revision", None)
-        temp.write_text(json.dumps(updated, indent=2) + "\n")
-        temp.replace(config_path)
+        payload = json.dumps(updated, indent=2) + "\n"
+        temp.write_text(payload)
+        try:
+            temp.replace(config_path)
+        except OSError as exc:
+            if exc.errno != 16:
+                raise
+            config_path.write_text(payload)
+            temp.unlink(missing_ok=True)
         updated["_revision"] = config.get("_revision", 0) + 1
         config.update(updated)
         captures.clear()

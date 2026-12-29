@@ -327,9 +327,16 @@ class Detector:
         crop_bounds(roi, 1280, 720)
         with self.lock:
             self.args.roi_file.parent.mkdir(parents=True, exist_ok=True)
+            payload = json.dumps({'roi': list(roi), 'outline': outline}, indent=2)
             temp = self.args.roi_file.with_suffix('.tmp')
-            temp.write_text(json.dumps({'roi': list(roi), 'outline': outline}, indent=2))
-            temp.replace(self.args.roi_file)
+            temp.write_text(payload)
+            try:
+                temp.replace(self.args.roi_file)
+            except OSError as exc:
+                if exc.errno != 16:
+                    raise
+                self.args.roi_file.write_text(payload)
+                temp.unlink(missing_ok=True)
             self.roi = list(roi)
             self.stone_outline = outline
             self.revision += 1
