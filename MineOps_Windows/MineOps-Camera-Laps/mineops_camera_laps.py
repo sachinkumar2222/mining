@@ -91,12 +91,12 @@ _rtsp_attempt = 0
 class FFmpegCapture:
     """Read RTSP frames via ffmpeg image2pipe (mjpeg) with OpenCV-compatible interface."""
 
-    def __init__(self, url, transport="auto"):
-        cmd = ["ffmpeg", "-loglevel", "error", "-fflags", "nobuffer", "-flags", "low_delay", "-rw_timeout", "5000000"]
+    def __init__(self, url, transport="tcp"):
+        cmd = ["ffmpeg", "-loglevel", "error", "-fflags", "nobuffer", "-flags", "low_delay"]
         if transport in ("tcp", "udp"):
             cmd += ["-rtsp_transport", transport]
         cmd += ["-i", url, "-an", "-sn", "-f", "image2pipe", "-vcodec", "mjpeg", "-q:v", "3", "-r", "15", "pipe:1"]
-        self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, bufsize=0)
+        self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
         self.buf = bytearray()
 
     def isOpened(self):
@@ -137,18 +137,9 @@ class FFmpegCapture:
 
 
 def open_camera(url):
-    global _rtsp_attempt
-    mode = _rtsp_attempt % 3
-    _rtsp_attempt += 1
-    transport = ("auto", "udp", "tcp")[mode]
     if shutil.which("ffmpeg") and str(url).lower().startswith(("rtsp://", "rtsps://")):
-        return FFmpegCapture(url, transport)
-    if mode == 0:
-        os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;tcp"
-    elif mode == 1:
-        os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;udp"
-    else:
-        os.environ.pop("OPENCV_FFMPEG_CAPTURE_OPTIONS", None)
+        return FFmpegCapture(url, "tcp")
+    os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;tcp"
     return cv2.VideoCapture(url, cv2.CAP_FFMPEG, [
         cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 10000,
         cv2.CAP_PROP_READ_TIMEOUT_MSEC, 10000,
