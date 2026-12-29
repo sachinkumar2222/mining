@@ -84,9 +84,10 @@ class LapStore:
 
 
 def open_camera(url):
+    os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS", "rtsp_transport;tcp")
     return cv2.VideoCapture(url, cv2.CAP_FFMPEG, [
-        cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 5000,
-        cv2.CAP_PROP_READ_TIMEOUT_MSEC, 3000,
+        cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 6000,
+        cv2.CAP_PROP_READ_TIMEOUT_MSEC, 5000,
     ])
 
 
@@ -361,10 +362,16 @@ def watch_camera(config, store, stop, previews, preview_lock, events):
             for gate in gates.values():
                 gate.reset()
             dump_gate.reset()
+            misses = 0
             while not stop.is_set() and cap.isOpened():
                 ok, frame = cap.read()
                 if not ok:
-                    break
+                    misses += 1
+                    if misses >= 3:
+                        break
+                    stop.wait(.1)
+                    continue
+                misses = 0
                 now = time.monotonic()
                 if previous_frame is not None and now - previous_frame > .75:
                     for gate in gates.values():
@@ -421,7 +428,7 @@ def watch_camera(config, store, stop, previews, preview_lock, events):
                 previews.clear()
         if not stop.is_set():
             print("Camera: reconnecting RTSP", flush=True)
-            stop.wait(2)
+            stop.wait(.5)
 
 
 EDITOR = r"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
