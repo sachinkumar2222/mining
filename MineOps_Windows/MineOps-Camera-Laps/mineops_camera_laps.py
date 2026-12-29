@@ -88,12 +88,17 @@ _rtsp_attempt = 0
 
 def open_camera(url):
     global _rtsp_attempt
-    transport = "tcp" if _rtsp_attempt % 2 == 0 else "udp"
+    mode = _rtsp_attempt % 3
     _rtsp_attempt += 1
-    os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = f"rtsp_transport;{transport}|buffer_size;1024000|max_delay;500000"
+    if mode == 0:
+        os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;tcp"
+    elif mode == 1:
+        os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;udp"
+    else:
+        os.environ.pop("OPENCV_FFMPEG_CAPTURE_OPTIONS", None)
     return cv2.VideoCapture(url, cv2.CAP_FFMPEG, [
-        cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 8000,
-        cv2.CAP_PROP_READ_TIMEOUT_MSEC, 8000,
+        cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 10000,
+        cv2.CAP_PROP_READ_TIMEOUT_MSEC, 10000,
     ])
 
 
@@ -431,7 +436,9 @@ def watch_camera(config, store, stop, previews, preview_lock, events):
             if cap is not None:
                 cap.release()
             with preview_lock:
-                previews.clear()
+                raw = previews.get("raw")
+                if not raw or time.monotonic() - raw[0] > 8:
+                    previews.clear()
         if not stop.is_set():
             print("Camera: reconnecting RTSP", flush=True)
             stop.wait(.5)

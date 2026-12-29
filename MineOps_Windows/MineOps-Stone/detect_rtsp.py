@@ -154,12 +154,16 @@ class Camera:
 
                 cap = cv2.VideoCapture(self.source, cv2.CAP_FFMPEG,
 
-                    [cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, self.open_timeout, cv2.CAP_PROP_READ_TIMEOUT_MSEC, 8000])
+                    [cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, self.open_timeout, cv2.CAP_PROP_READ_TIMEOUT_MSEC, 10000])
 
                 if not cap.isOpened():
-                    cur = os.environ.get('OPENCV_FFMPEG_CAPTURE_OPTIONS', 'rtsp_transport;tcp')
-                    nxt = 'udp' if 'tcp' in cur else 'tcp'
-                    os.environ['OPENCV_FFMPEG_CAPTURE_OPTIONS'] = f'rtsp_transport;{nxt}|buffer_size;1024000|max_delay;500000'
+                    cur = os.environ.get('OPENCV_FFMPEG_CAPTURE_OPTIONS', '')
+                    if 'tcp' in cur:
+                        os.environ['OPENCV_FFMPEG_CAPTURE_OPTIONS'] = 'rtsp_transport;udp'
+                    elif 'udp' in cur:
+                        os.environ.pop('OPENCV_FFMPEG_CAPTURE_OPTIONS', None)
+                    else:
+                        os.environ['OPENCV_FFMPEG_CAPTURE_OPTIONS'] = 'rtsp_transport;tcp'
                     raise RuntimeError('RTSP connection failed')
 
                 while not self.stop.is_set():
