@@ -1,7 +1,7 @@
 # Edit in Notepad, save, then restart MineOps. Keep this file private.
 [Cameras]
-truck = rtsp://10.10.10.204:554
-stone = rtsp://10.10.10.210:554
+truck = rtsp://10.10.10.213:554
+stone = rtsp://10.10.10.212:554
 # Optional viewer feeds. Paste full RTSP links including any stream paths.
 heap =
 whole_mine =
