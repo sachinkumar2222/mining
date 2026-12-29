@@ -82,6 +82,7 @@ def create_app(test_config=None, *, data_dir=None):
 
     app.register_blueprint(api)
     app.add_url_rule("/", view_func=web_dashboard)
+    app.add_url_rule("/streams", view_func=streams_page)
     app.register_error_handler(404, lambda _error: (jsonify(error="Not found"), 404))
     app.register_error_handler(500, lambda _error: (jsonify(error="Internal server error"), 500))
 
@@ -2655,7 +2656,7 @@ body[data-page="overview"] .wrap{max-width:1100px}
 @media(max-width:640px){.overview{grid-template-columns:1fr}.topbar{padding:0 8px}}
 </style></head><body>
 <header class="topbar"><a class="brand" href="#overview"><span class="brand-mark"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></svg></span><span class="brand-name">MineOps</span></a>
-<div class="head-right" id="session" hidden><div class="status-pill"><span class="beacon" id="beacon"></span><span id="link">Connecting…</span><small id="controller-error" class="controller-error">Checking</small></div><button class="sound-btn" id="logout">Sign out</button></div></header>
+<div class="head-right" id="session" hidden><div class="status-pill"><span class="beacon" id="beacon"></span><span id="link">Connecting…</span><small id="controller-error" class="controller-error">Checking</small></div><a class="sound-btn" href="/streams" style="text-decoration:none">Camera Streams</a><button class="sound-btn" id="logout">Sign out</button></div></header>
 <nav class="tabs tabbar" id="tabs" aria-label="Mine operations" hidden></nav><main class="wrap">
 <form id="login" class="w card login" hidden><h2>Sign in</h2><label>Username<input name="username" autocomplete="username" required></label><label>Password<input name="password" type="password" autocomplete="current-password" required></label><button class="btn primary">Sign in</button><div id="login-error" role="status"></div></form>
 <div id="workspace" hidden><div class="notice" id="notice" role="status" hidden></div><div id="panel"></div></div>
@@ -3371,6 +3372,153 @@ def tof_raw_reading():
                      raw_mm=raw if valid else None)
     response.headers["Cache-Control"]="no-store"
     return response
+
+STREAMS_HTML = r"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MineOps · Camera Streams</title>
+<style>
+:root{color-scheme:dark;--panel:rgba(15,23,42,.58);--line:rgba(255,255,255,.16);--muted:#b4bcc8;font:15px/1.5 Inter,system-ui,-apple-system,"Segoe UI",sans-serif;color:#f3f4f6}
+*{box-sizing:border-box}
+html,body{margin:0;min-height:100vh;background:radial-gradient(circle at top right,#162032 0%,#090a0c 55%) fixed}
+.topbar{border-bottom:1px solid var(--line);padding:12px 22px;display:flex;align-items:center;justify-content:space-between;gap:12px;background:rgba(12,14,18,.78);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px)}
+.brand{display:inline-flex;align-items:center;gap:8px;background:#ffffff;color:#090a0c;padding:8px 16px;border-radius:8px;font-size:15px;font-weight:850;letter-spacing:.7px;text-transform:uppercase;text-decoration:none}
+.back{border:1px solid rgba(255,255,255,.24);border-radius:8px;padding:9px 16px;background:rgba(255,255,255,.08);color:#ffffff;font-size:14px;font-weight:750;text-decoration:none;text-transform:uppercase}
+main{max-width:760px;margin:28px auto;padding:0 18px}
+.card{background:var(--panel);backdrop-filter:blur(16px);border:1px solid var(--line);border-radius:14px;padding:24px;box-shadow:0 14px 34px rgba(0,0,0,.35)}
+h1{margin:0 0 6px;font-size:22px;font-weight:800;letter-spacing:.3px;text-transform:uppercase}
+p.sub{margin:0 0 20px;color:var(--muted);font-size:14px}
+form{display:grid;gap:14px}
+label{display:grid;gap:6px;font-size:13.5px;font-weight:750;color:var(--muted);text-transform:uppercase;letter-spacing:.4px}
+input{width:100%;border:1px solid rgba(255,255,255,.24);border-radius:9px;padding:11px 14px;background:rgba(10,14,22,.82);color:#ffffff;font:15px ui-monospace,monospace}
+input:focus{outline:2px solid #ffffff;outline-offset:1px}
+.actions{display:flex;gap:10px;align-items:center;margin-top:6px;flex-wrap:wrap}
+button{border:1px solid rgba(255,255,255,.24);border-radius:9px;padding:11px 18px;background:#22c55e;border-color:#22c55e;color:#ffffff;font:14.5px/1 Inter,system-ui,sans-serif;font-weight:800;text-transform:uppercase;cursor:pointer}
+button:hover:not(:disabled){background:#16a34a}
+button:disabled{opacity:.5;cursor:wait}
+.msg{padding:11px 14px;border-radius:9px;background:rgba(255,255,255,.06);border:1px solid var(--line);font-size:14px;font-weight:650;color:#e5e7eb}
+.msg.ok{background:rgba(34,197,94,.18);border-color:rgba(34,197,94,.45);color:#bbf7d0}
+.msg.err{background:rgba(239,68,68,.2);border-color:rgba(239,68,68,.45);color:#fecaca}
+[hidden]{display:none!important}
+</style></head><body>
+<header class="topbar"><a class="brand" href="/">MineOps · Camera Streams</a><a class="back" href="/">← Back to Dashboard</a></header>
+<main>
+<section class="card">
+  <h1>Camera RTSP Streams</h1>
+  <p class="sub">Update camera RTSP URLs directly from the browser. Saving restarts the detectors automatically.</p>
+  <form id="login" hidden>
+    <label>Username <input name="username" autocomplete="username" required></label>
+    <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
+    <div class="actions"><button type="submit">Sign in</button></div>
+  </form>
+  <form id="streams" hidden>
+    <label>Truck Camera (Port 5505) <input name="truck" placeholder="rtsp://10.10.10.213:554" required></label>
+    <label>Stone Conveyor Camera (Port 8080) <input name="stone" placeholder="rtsp://10.10.10.212:554" required></label>
+    <label>Heap Viewer Camera (Optional) <input name="heap" placeholder="rtsp://..."></label>
+    <label>Overall Mine Camera (Optional) <input name="whole_mine" placeholder="rtsp://10.10.10.207:554"></label>
+    <div class="actions"><button type="submit" id="saveBtn">Save &amp; Restart Detectors</button></div>
+  </form>
+  <div id="msg" class="msg" style="margin-top:14px">Loading streams…</div>
+</section>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+let token=localStorage.getItem("mineops.token")||"";
+function showMsg(text,kind){const m=$("msg");m.textContent=text;m.className="msg"+(kind?" "+kind:"");}
+async function load(){
+  if(!token){$("login").hidden=false;$("streams").hidden=true;showMsg("Sign in with MineOps credentials to edit streams.","");return;}
+  try{
+    const r=await fetch("/api/streams",{headers:{Authorization:"Bearer "+token},cache:"no-store"});
+    if(r.status===401){token="";localStorage.removeItem("mineops.token");return load();}
+    const d=await r.json();if(!r.ok)throw Error(d.error||"Failed to load");
+    $("login").hidden=true;$("streams").hidden=false;
+    for(const k of ["truck","stone","heap","whole_mine"])$("streams").elements[k].value=d.cameras[k]||"";
+    showMsg("Streams loaded from URLs_and_IPs.txt.","");
+  }catch(e){showMsg(e.message,"err");}
+}
+$("login").onsubmit=async e=>{
+  e.preventDefault();
+  try{
+    const r=await fetch("/api/auth/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(Object.fromEntries(new FormData($("login"))))});
+    const d=await r.json();if(!r.ok)throw Error(d.error||"Login failed");
+    token=d.access_token;localStorage.setItem("mineops.token",token);$("login").reset();load();
+  }catch(err){showMsg(err.message,"err");}
+};
+$("streams").onsubmit=async e=>{
+  e.preventDefault();const btn=$("saveBtn");btn.disabled=true;
+  try{
+    const payload=Object.fromEntries(new FormData($("streams")));
+    const r=await fetch("/api/streams",{method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+token},body:JSON.stringify(payload)});
+    const d=await r.json();if(!r.ok)throw Error(d.error||"Save failed");
+    showMsg("Saved! Restarting detectors with new RTSP links…","ok");
+    setTimeout(async()=>{
+      for(let i=0;i<20;i++){
+        try{const h=await fetch("/api/health",{cache:"no-store"});if(h.ok){showMsg("Saved & detectors restarted successfully!","ok");btn.disabled=false;return;}}catch{}
+        await new Promise(res=>setTimeout(res,700));
+      }
+      showMsg("Saved. Refresh the page in a few seconds.","ok");btn.disabled=false;
+    },1200);
+  }catch(err){showMsg(err.message,"err");btn.disabled=false;}
+};
+load();
+</script></body></html>"""
+
+
+def streams_page():
+    response=current_app.response_class(STREAMS_HTML, mimetype="text/html")
+    response.headers["Cache-Control"]="no-store"
+    return response
+
+
+@api.get("/streams")
+@require_scope("user")
+def get_streams():
+    import configparser
+    urls_path = Path(__file__).resolve().parent.parent / "URLs_and_IPs.txt"
+    cfg = configparser.ConfigParser(interpolation=None)
+    with urls_path.open(encoding="utf-8-sig") as f:
+        cfg.read_file(f)
+    cams = {k: cfg["Cameras"].get(k, "").strip() for k in ("truck", "stone", "heap", "whole_mine")}
+    return jsonify(cameras=cams)
+
+
+@api.post("/streams")
+@require_scope("user")
+def save_streams():
+    data = request.get_json(silent=True) or {}
+    updated = {}
+    for key in ("truck", "stone", "heap", "whole_mine"):
+        val = str(data.get(key, "")).strip()
+        if not val and key in ("truck", "stone"):
+            return error(f"{key} camera RTSP URL is required", 400)
+        try:
+            updated[key] = net.url(key, val, True) if val else ""
+        except ValueError as exc:
+            return error(str(exc), 400)
+    urls_path = Path(__file__).resolve().parent.parent / "URLs_and_IPs.txt"
+    lines = urls_path.read_text(encoding="utf-8-sig").splitlines(keepends=True)
+    in_cams = False
+    seen = set()
+    out = []
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("["):
+            if in_cams:
+                for k, v in updated.items():
+                    if k not in seen:
+                        out.append(f"{k} = {v}\n")
+            in_cams = stripped.lower() == "[cameras]"
+            out.append(line)
+            continue
+        if in_cams and "=" in line and not stripped.startswith(("#", ";")):
+            key = line.split("=", 1)[0].strip()
+            if key in updated:
+                seen.add(key)
+                out.append(f"{key} = {updated[key]}\n")
+                continue
+        out.append(line)
+    urls_path.write_text("".join(out), encoding="utf-8")
+    Thread(target=lambda: (sleep(0.35), os._exit(0)), daemon=True).start()
+    return jsonify(saved=True, restarting=True, cameras=updated)
+
 
 if __name__ == "__main__":
     main()
