@@ -424,7 +424,130 @@ def watch_camera(config, store, stop, previews, preview_lock, events):
             stop.wait(2)
 
 
-EDITOR = '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">\n<title>Truck detection calibration</title>\n<style>\nbody{font:16px system-ui;background:#eef4fa;color:#17324d;margin:20px}main{max-width:1200px;margin:auto}\nbutton,select{font:inherit;padding:8px;margin:4px;border:1px solid #94a9ba;border-radius:7px;background:white;color:inherit}\ncanvas{width:100%;background:#263746;touch-action:none;border-radius:8px}.views{display:grid;grid-template-columns:1fr 1fr;gap:12px}\n#msg{background:white;padding:12px;border-radius:8px;white-space:pre-wrap}a{color:#145a91}\n@media(max-width:800px){.views{grid-template-columns:1fr}}\n</style><main><a href="/">← Truck detection</a><h2>Adjust truck zones</h2>\n<p>Stop the model trucks before calibration. Choose a zone and capture an empty truck at its crossing. Draw the crossing, cab patch and bed interior on the left image. Drag inside a selected box to move it, or drag its bottom-right corner to resize. Capture a loaded truck at the same position, then save.</p>\n<label>Zone <select id="zone"><option value="1">Level 1</option><option value="2">Level 2</option><option value="3">Level 3</option><option value="dump">Dump zone</option></select></label>\n<button id="emptyBtn">1. Capture empty</button>\n<label>Draw <select id="kind"><option value="cross">Crossing</option><option value="cab">Cab color</option><option value="bed">Bed interior</option></select></label>\n<button id="loadBtn">2. Capture loaded</button><button id="saveBtn">3. Save zone</button>\n<p id="msg">Select a zone and capture an empty truck.</p>\n<div class="views"><section><h3>Empty — draw here</h3><canvas id="e" width="1280" height="720"></canvas></section>\n<section><h3>Loaded</h3><canvas id="l" width="1280" height="720"></canvas></section></div></main>\n<script>\nconst $=id=>document.getElementById(id), E=$(\'e\'), L=$(\'l\');\nlet images={}, boxes={}, start=null, busy=false, saved={};\nfunction msg(t){$(\'msg\').textContent=t}\nfunction draw(){\n for(const [name,c] of [[\'empty\',E],[\'loaded\',L]]){\n  const ctx=c.getContext(\'2d\');ctx.clearRect(0,0,c.width,c.height);\n  if(images[name])ctx.drawImage(images[name],0,0);\n  if(!images[name])continue;\n  for(const [k,b] of Object.entries(boxes)){\n   ctx.strokeStyle={cross:\'#ffbd30\',cab:\'#00cfff\',bed:\'#00ff75\'}[k];ctx.lineWidth=3;ctx.strokeRect(...b);\n   ctx.fillStyle=ctx.strokeStyle;ctx.font=\'bold 18px sans-serif\';ctx.fillText(k,b[0],Math.max(20,b[1]-4));ctx.fillRect(b[0]+b[2]-6,b[1]+b[3]-6,6,6);\n  }\n }\n}\nfunction reset(){\n images={};start=null;boxes=structuredClone(saved[$(\'zone\').value]||{});\n $(\'kind\').value=$(\'zone\').value===\'dump\'?\'cab\':\'cross\';\n $(\'kind\').options[0].disabled=$(\'zone\').value===\'dump\';draw();msg(\'Capture an empty truck. Existing boxes appear on capture.\');\n}\n$(\'zone\').onchange=reset;\nfunction pt(ev){let r=E.getBoundingClientRect();return [\n Math.max(0,Math.min(E.width-1,Math.round((ev.clientX-r.left)*E.width/r.width))),\n Math.max(0,Math.min(E.height-1,Math.round((ev.clientY-r.top)*E.height/r.height)))];}\nE.onpointerdown=ev=>{\n if(!images.empty||busy)return;\n const p=pt(ev), k=$(\'kind\').value, b=boxes[k];\n let mode=\'draw\';\n if(b&&Math.abs(p[0]-(b[0]+b[2]))<18&&Math.abs(p[1]-(b[1]+b[3]))<18)mode=\'resize\';\n else if(b&&p[0]>=b[0]&&p[0]<=b[0]+b[2]&&p[1]>=b[1]&&p[1]<=b[1]+b[3])mode=\'move\';\n start={p,mode,b:b?b.slice():null,k};E.setPointerCapture(ev.pointerId);\n};\nE.onpointermove=ev=>{\n if(!start)return;const p=pt(ev),{b,mode,k}=start, q=start.p;\n if(mode===\'move\')boxes[k]=[\n  Math.max(0,Math.min(E.width-b[2],b[0]+p[0]-q[0])),\n  Math.max(0,Math.min(E.height-b[3],b[1]+p[1]-q[1])),b[2],b[3]];\n else if(mode===\'resize\')boxes[k]=[b[0],b[1],Math.max(4,p[0]-b[0]),Math.max(4,p[1]-b[1])];\n else boxes[k]=[Math.min(q[0],p[0]),Math.min(q[1],p[1]),Math.abs(p[0]-q[0]),Math.abs(p[1]-q[1])];\n draw();\n};\nE.onpointerup=E.onpointercancel=()=>{start=null};\nasync function capture(name){\n if(busy)return;if(name===\'loaded\'&&!images.empty){msg(\'Capture empty first.\');return}\n busy=true;msg(\'Capturing...\');\n try{let im=new Image();im.src=\'/capture?kind=\'+name+\'&t=\'+Date.now();await im.decode();\n  if(name===\'empty\')images.loaded=null;\n  if(name===\'loaded\'&&(im.width!==E.width||im.height!==E.height))throw Error(\'Resolution changed. Capture empty again.\');\n  images[name]=im;E.width=L.width=im.width;E.height=L.height=im.height;draw();\n  msg(name===\'empty\'?\'Draw crossing, cab color and bed interior. Then capture loaded.\':\'Compare both images and save.\');\n }catch(err){msg(\'Capture failed. Check camera and try again.\')}finally{busy=false}\n}\n$(\'emptyBtn\').onclick=()=>capture(\'empty\');$(\'loadBtn\').onclick=()=>capture(\'loaded\');\n$(\'saveBtn\').onclick=async()=>{\n if(busy)return;let zone=$(\'zone\').value;\n let required=zone===\'dump\'?[\'cab\',\'bed\']:[\'cross\',\'cab\',\'bed\'];\n if(!images.empty||!images.loaded||required.some(k=>!boxes[k]||Math.min(...boxes[k].slice(2))<4)){\n  msg(\'Capture both images and draw all required boxes.\');return}\n busy=true;\n try{let r=await fetch(\'/zones\',{method:\'POST\',headers:{\'Content-Type\':\'application/json\'},\n  body:JSON.stringify({zone,boxes,width:E.width,height:E.height})});\n let v=await r.json();if(!r.ok)throw Error(v.error);saved[zone]=structuredClone(boxes);\n msg(\'Saved. Sample distance \'+v.distance.toFixed(3)+\'. Choose the next zone.\');\n }catch(err){msg(err.message)}finally{busy=false}\n};\nfetch(\'/zones\').then(r=>r.json()).then(v=>{saved=v;reset()}).catch(reset);\n</script>\n'
+EDITOR = r"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TruckWatch · Zone Calibration</title>
+<style>
+:root{color-scheme:dark;--panel:rgba(15,23,42,.56);--panel-2:rgba(15,23,42,.72);--line:rgba(255,255,255,.16);--muted:#b4bcc8;font:15px/1.5 Inter,system-ui,-apple-system,"Segoe UI",sans-serif;color:#f3f4f6}
+*{box-sizing:border-box}
+html,body{margin:0;min-height:100vh;background:radial-gradient(circle at top right,#162032 0%,#090a0c 55%) fixed}
+a,button,select{font:inherit;text-decoration:none}
+.topbar{border-bottom:1px solid var(--line);padding:12px 22px;display:flex;align-items:center;justify-content:space-between;gap:12px;background:rgba(12,14,18,.78);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);position:sticky;top:0;z-index:10;flex-wrap:wrap}
+.brand{display:inline-flex;align-items:center;gap:8px;background:#ffffff;color:#090a0c;padding:7px 14px;border-radius:8px;font-size:14px;font-weight:850;letter-spacing:.7px;text-transform:uppercase}
+.brand span{font-size:12px;color:#4b5563;font-weight:700;margin-left:4px}
+.back{border:1px solid rgba(255,255,255,.24);border-radius:8px;padding:8px 14px;background:rgba(255,255,255,.08);color:#ffffff;font-size:13px;font-weight:750;text-transform:uppercase}
+.back:hover{background:rgba(255,255,255,.16)}
+main{max-width:1520px;margin:auto;padding:16px 22px 28px}
+.toolbar{background:var(--panel);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border:1px solid var(--line);border-radius:12px;padding:12px 16px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:12px}
+.controls{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+label{display:inline-flex;align-items:center;gap:8px;font-size:13px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.4px}
+select,button{border:1px solid rgba(255,255,255,.22);border-radius:8px;padding:8px 13px;background:rgba(10,14,22,.78);color:#ffffff;font-size:13.5px;font-weight:700;cursor:pointer}
+button{background:rgba(255,255,255,.10);text-transform:uppercase;letter-spacing:.4px;transition:background .15s,transform .1s}
+button:hover:not(:disabled){background:rgba(255,255,255,.18);border-color:rgba(255,255,255,.4)}
+button:active:not(:disabled){transform:scale(.97)}
+#saveBtn{background:#22c55e;border-color:#22c55e;color:#ffffff;font-weight:800}
+#saveBtn:hover:not(:disabled){background:#16a34a}
+.legend{display:flex;gap:8px;flex-wrap:wrap;font-size:12px;font-weight:750}
+.dot{display:inline-flex;align-items:center;gap:5px;padding:4px 9px;border-radius:999px;background:rgba(255,255,255,.07);border:1px solid var(--line)}
+.dot i{width:9px;height:9px;border-radius:2px;display:inline-block}
+#msg{background:var(--panel);backdrop-filter:blur(12px);border:1px solid var(--line);border-radius:10px;padding:10px 15px;margin:0 0 14px;font-size:13.5px;font-weight:650;color:#e5e7eb;white-space:pre-wrap}
+.views{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.card{background:var(--panel);backdrop-filter:blur(14px);border:1px solid var(--line);border-radius:12px;overflow:hidden;box-shadow:0 10px 28px rgba(0,0,0,.32)}
+.card-head{padding:11px 16px;border-bottom:1px solid var(--line);background:var(--panel-2);display:flex;align-items:center;justify-content:space-between}
+.card-head h3{margin:0;font-size:14px;font-weight:800;letter-spacing:.5px;text-transform:uppercase;color:#ffffff}
+.card-head span{font-size:11.5px;font-weight:750;color:var(--muted);text-transform:uppercase}
+.canvas-wrap{padding:10px;background:rgba(0,0,0,.35)}
+canvas{display:block;width:100%;background:#090d14;touch-action:none;border-radius:8px;cursor:crosshair}
+@media(max-width:850px){.views{grid-template-columns:1fr}}
+</style></head><body>
+<header class="topbar"><div class="brand">TruckWatch <span>Zone Calibration</span></div><a class="back" href="/">← Back to TruckWatch</a></header>
+<main>
+<div class="toolbar">
+  <div class="controls">
+    <label>Zone <select id="zone"><option value="1">Level 1</option><option value="2">Level 2</option><option value="3">Level 3</option><option value="dump">Dump zone</option></select></label>
+    <button id="emptyBtn">1. Capture empty</button>
+    <label>Draw <select id="kind"><option value="cross">Crossing</option><option value="cab">Cab color</option><option value="bed">Bed interior</option></select></label>
+    <button id="loadBtn">2. Capture loaded</button>
+    <button id="saveBtn">3. Save zone</button>
+  </div>
+  <div class="legend">
+    <span class="dot"><i style="background:#ffbd30"></i>Crossing</span>
+    <span class="dot"><i style="background:#00cfff"></i>Cab</span>
+    <span class="dot"><i style="background:#00ff75"></i>Bed</span>
+  </div>
+</div>
+<p id="msg">Select a zone and capture an empty truck.</p>
+<div class="views">
+  <section class="card"><div class="card-head"><h3>Empty — Draw Here</h3><span>Drag to draw · move · resize</span></div><div class="canvas-wrap"><canvas id="e" width="1280" height="720"></canvas></div></section>
+  <section class="card"><div class="card-head"><h3>Loaded</h3><span>Compare position</span></div><div class="canvas-wrap"><canvas id="l" width="1280" height="720"></canvas></div></section>
+</div>
+</main>
+<script>
+const $=id=>document.getElementById(id), E=$('e'), L=$('l');
+let images={}, boxes={}, start=null, busy=false, saved={};
+function msg(t){$('msg').textContent=t}
+function draw(){
+ for(const [name,c] of [['empty',E],['loaded',L]]){
+  const ctx=c.getContext('2d');ctx.clearRect(0,0,c.width,c.height);
+  if(images[name])ctx.drawImage(images[name],0,0);
+  if(!images[name])continue;
+  for(const [k,b] of Object.entries(boxes)){
+   ctx.strokeStyle={cross:'#ffbd30',cab:'#00cfff',bed:'#00ff75'}[k];ctx.lineWidth=3;ctx.strokeRect(...b);
+   ctx.fillStyle=ctx.strokeStyle;ctx.font='bold 18px sans-serif';ctx.fillText(k,b[0],Math.max(20,b[1]-4));ctx.fillRect(b[0]+b[2]-6,b[1]+b[3]-6,6,6);
+  }
+ }
+}
+function reset(){
+ images={};start=null;boxes=structuredClone(saved[$('zone').value]||{});
+ $('kind').value=$('zone').value==='dump'?'cab':'cross';
+ $('kind').options[0].disabled=$('zone').value==='dump';draw();msg('Capture an empty truck. Existing boxes appear on capture.');
+}
+$('zone').onchange=reset;
+function pt(ev){let r=E.getBoundingClientRect();return [
+ Math.max(0,Math.min(E.width-1,Math.round((ev.clientX-r.left)*E.width/r.width))),
+ Math.max(0,Math.min(E.height-1,Math.round((ev.clientY-r.top)*E.height/r.height)))];}
+E.onpointerdown=ev=>{
+ if(!images.empty||busy)return;
+ const p=pt(ev), k=$('kind').value, b=boxes[k];
+ let mode='draw';
+ if(b&&Math.abs(p[0]-(b[0]+b[2]))<18&&Math.abs(p[1]-(b[1]+b[3]))<18)mode='resize';
+ else if(b&&p[0]>=b[0]&&p[0]<=b[0]+b[2]&&p[1]>=b[1]&&p[1]<=b[1]+b[3])mode='move';
+ start={p,mode,b:b?b.slice():null,k};E.setPointerCapture(ev.pointerId);
+};
+E.onpointermove=ev=>{
+ if(!start)return;const p=pt(ev),{b,mode,k}=start, q=start.p;
+ if(mode==='move')boxes[k]=[
+  Math.max(0,Math.min(E.width-b[2],b[0]+p[0]-q[0])),
+  Math.max(0,Math.min(E.height-b[3],b[1]+p[1]-q[1])),b[2],b[3]];
+ else if(mode==='resize')boxes[k]=[b[0],b[1],Math.max(4,p[0]-b[0]),Math.max(4,p[1]-b[1])];
+ else boxes[k]=[Math.min(q[0],p[0]),Math.min(q[1],p[1]),Math.abs(p[0]-q[0]),Math.abs(p[1]-q[1])];
+ draw();
+};
+E.onpointerup=E.onpointercancel=()=>{start=null};
+async function capture(name){
+ if(busy)return;if(name==='loaded'&&!images.empty){msg('Capture empty first.');return}
+ busy=true;msg('Capturing...');
+ try{let im=new Image();im.src='/capture?kind='+name+'&t='+Date.now();await im.decode();
+  if(name==='empty')images.loaded=null;
+  if(name==='loaded'&&(im.width!==E.width||im.height!==E.height))throw Error('Resolution changed. Capture empty again.');
+  images[name]=im;E.width=L.width=im.width;E.height=L.height=im.height;draw();
+  msg(name==='empty'?'Draw crossing, cab color and bed interior. Then capture loaded.':'Compare both images and save.');
+ }catch(err){msg('Capture failed. Check camera and try again.')}finally{busy=false}
+}
+$('emptyBtn').onclick=()=>capture('empty');$('loadBtn').onclick=()=>capture('loaded');
+$('saveBtn').onclick=async()=>{
+ if(busy)return;let zone=$('zone').value;
+ let required=zone==='dump'?['cab','bed']:['cross','cab','bed'];
+ if(!images.empty||!images.loaded||required.some(k=>!boxes[k]||Math.min(...boxes[k].slice(2))<4)){
+  msg('Capture both images and draw all required boxes.');return}
+ busy=true;
+ try{let r=await fetch('/zones',{method:'POST',headers:{'Content-Type':'application/json'},
+  body:JSON.stringify({zone,boxes,width:E.width,height:E.height})});
+ let v=await r.json();if(!r.ok)throw Error(v.error);saved[zone]=structuredClone(boxes);
+ msg('Saved. Sample distance '+v.distance.toFixed(3)+'. Choose the next zone.');
+ }catch(err){msg(err.message)}finally{busy=false}
+};
+fetch('/zones').then(r=>r.json()).then(v=>{saved=v;reset()}).catch(reset);
+</script></body></html>"""
 
 def start_feed_server(previews, lock, store, config, config_path):
     from urllib.parse import urlsplit, parse_qs
