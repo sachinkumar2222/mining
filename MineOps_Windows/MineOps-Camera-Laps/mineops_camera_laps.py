@@ -6,6 +6,8 @@ import mineops_urls as net
 import argparse
 import json
 import os
+import shutil
+import subprocess
 import threading
 import time
 import uuid
@@ -86,10 +88,61 @@ class LapStore:
 _rtsp_attempt = 0
 
 
+class FFmpegCapture:
+    """Read RTSP frames via ffmpeg image2pipe (mjpeg) with OpenCV-compatible interface."""
+
+    def __init__(self, url, transport="tcp"):
+        cmd = ["ffmpeg", "-loglevel", "error", "-fflags", "nobuffer", "-flags", "low_delay"]
+        if transport in ("tcp", "udp"):
+            cmd += ["-rtsp_transport", transport]
+        cmd += ["-i", url, "-an", "-sn", "-f", "image2pipe", "-vcodec", "mjpeg", "-q:v", "3", "-r", "15", "pipe:1"]
+        self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
+        self.buf = bytearray()
+
+    def isOpened(self):
+        return self.proc is not None and self.proc.poll() is None
+
+    def read(self):
+        if not self.isOpened():
+            return False, None
+        while self.isOpened():
+            start = self.buf.find(b"\xff\xd8")
+            if start != -1:
+                end = self.buf.find(b"\xff\xd9", start + 2)
+                if end != -1:
+                    jpg = bytes(self.buf[start:end + 2])
+                    del self.buf[:end + 2]
+                    frame = cv2.imdecode(np.frombuffer(jpg, np.uint8), cv2.IMREAD_COLOR)
+                    if frame is not None:
+                        return True, frame
+                    continue
+                if start > 0:
+                    del self.buf[:start]
+            elif len(self.buf) > 262144:
+                self.buf.clear()
+            chunk = self.proc.stdout.read(32768)
+            if not chunk:
+                return False, None
+            self.buf.extend(chunk)
+        return False, None
+
+    def release(self):
+        if self.proc is not None:
+            try:
+                self.proc.terminate()
+                self.proc.wait(timeout=2)
+            except Exception:
+                self.proc.kill()
+            self.proc = None
+
+
 def open_camera(url):
     global _rtsp_attempt
     mode = _rtsp_attempt % 3
     _rtsp_attempt += 1
+    transport = ("tcp", "udp", "auto")[mode]
+    if shutil.which("ffmpeg") and str(url).lower().startswith(("rtsp://", "rtsps://")):
+        return FFmpegCapture(url, transport)
     if mode == 0:
         os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;tcp"
     elif mode == 1:

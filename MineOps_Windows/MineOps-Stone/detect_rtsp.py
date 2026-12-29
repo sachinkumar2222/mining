@@ -24,7 +24,11 @@ import os
 
 from pathlib import Path
 
+import shutil
+
 import sqlite3
+
+import subprocess
 
 import threading
 
@@ -152,9 +156,54 @@ class Camera:
 
                     break
 
-                cap = cv2.VideoCapture(self.source, cv2.CAP_FFMPEG,
+                if shutil.which('ffmpeg') and str(self.source).lower().startswith(('rtsp://', 'rtsps://')):
+                    cur = os.environ.get('OPENCV_FFMPEG_CAPTURE_OPTIONS', 'rtsp_transport;tcp')
+                    transport = 'tcp' if 'tcp' in cur else ('udp' if 'udp' in cur else 'auto')
+                    cmd = ['ffmpeg', '-loglevel', 'error', '-fflags', 'nobuffer', '-flags', 'low_delay']
+                    if transport in ('tcp', 'udp'):
+                        cmd += ['-rtsp_transport', transport]
+                    cmd += ['-i', self.source, '-an', '-sn', '-f', 'image2pipe', '-vcodec', 'mjpeg', '-q:v', '3', '-r', '15', 'pipe:1']
+                    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
+                    class _FFCap:
+                        def __init__(self, p):
+                            self.p = p
+                            self.buf = bytearray()
+                        def isOpened(self):
+                            return self.p is not None and self.p.poll() is None
+                        def read(self):
+                            while self.isOpened():
+                                s = self.buf.find(b'\xff\xd8')
+                                if s != -1:
+                                    e = self.buf.find(b'\xff\xd9', s + 2)
+                                    if e != -1:
+                                        jpg = bytes(self.buf[s:e + 2])
+                                        del self.buf[:e + 2]
+                                        fr = cv2.imdecode(np.frombuffer(jpg, np.uint8), cv2.IMREAD_COLOR)
+                                        if fr is not None:
+                                            return True, fr
+                                        continue
+                                    if s > 0:
+                                        del self.buf[:s]
+                                elif len(self.buf) > 262144:
+                                    self.buf.clear()
+                                chunk = self.p.stdout.read(32768)
+                                if not chunk:
+                                    return False, None
+                                self.buf.extend(chunk)
+                            return False, None
+                        def release(self):
+                            if self.p is not None:
+                                try:
+                                    self.p.terminate()
+                                    self.p.wait(timeout=2)
+                                except Exception:
+                                    self.p.kill()
+                                self.p = None
+                    cap = _FFCap(proc)
+                else:
+                    cap = cv2.VideoCapture(self.source, cv2.CAP_FFMPEG,
 
-                    [cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, self.open_timeout, cv2.CAP_PROP_READ_TIMEOUT_MSEC, 10000])
+                        [cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, self.open_timeout, cv2.CAP_PROP_READ_TIMEOUT_MSEC, 10000])
 
                 if not cap.isOpened():
                     cur = os.environ.get('OPENCV_FFMPEG_CAPTURE_OPTIONS', '')
