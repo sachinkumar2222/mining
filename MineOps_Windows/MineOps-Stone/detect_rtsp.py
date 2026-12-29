@@ -157,13 +157,13 @@ class Camera:
                     break
 
                 if shutil.which('ffmpeg') and str(self.source).lower().startswith(('rtsp://', 'rtsps://')):
-                    cur = os.environ.get('OPENCV_FFMPEG_CAPTURE_OPTIONS', 'rtsp_transport;tcp')
+                    cur = os.environ.get('OPENCV_FFMPEG_CAPTURE_OPTIONS', '')
                     transport = 'tcp' if 'tcp' in cur else ('udp' if 'udp' in cur else 'auto')
-                    cmd = ['ffmpeg', '-loglevel', 'error', '-fflags', 'nobuffer', '-flags', 'low_delay']
+                    cmd = ['ffmpeg', '-loglevel', 'error', '-fflags', 'nobuffer', '-flags', 'low_delay', '-rw_timeout', '5000000']
                     if transport in ('tcp', 'udp'):
                         cmd += ['-rtsp_transport', transport]
                     cmd += ['-i', self.source, '-an', '-sn', '-f', 'image2pipe', '-vcodec', 'mjpeg', '-q:v', '3', '-r', '15', 'pipe:1']
-                    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
+                    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, bufsize=0)
                     class _FFCap:
                         def __init__(self, p):
                             self.p = p
