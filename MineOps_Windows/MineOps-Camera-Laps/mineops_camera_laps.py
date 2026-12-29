@@ -83,11 +83,17 @@ class LapStore:
             print(f"Level {level}: {updated[level]} laps", flush=True)
 
 
+_rtsp_attempt = 0
+
+
 def open_camera(url):
-    os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS", "rtsp_transport;tcp")
+    global _rtsp_attempt
+    transport = "tcp" if _rtsp_attempt % 2 == 0 else "udp"
+    _rtsp_attempt += 1
+    os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = f"rtsp_transport;{transport}|buffer_size;1024000|max_delay;500000"
     return cv2.VideoCapture(url, cv2.CAP_FFMPEG, [
-        cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 6000,
-        cv2.CAP_PROP_READ_TIMEOUT_MSEC, 5000,
+        cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 8000,
+        cv2.CAP_PROP_READ_TIMEOUT_MSEC, 8000,
     ])
 
 
