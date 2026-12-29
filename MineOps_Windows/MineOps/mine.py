@@ -1816,10 +1816,6 @@ def inspection_proxy(kind, tail):
     claims=_read_token(request.cookies.get("mineops_inspection", ""))
     if not claims or claims.get("scope") != "user":
         return error("Sign in to MineOps and reopen the viewer.", 401)
-    if kind=="haul" and tail in ("", "editor", "calibrate") and request.method=="GET":
-        return Response(SHARED_EDITOR_HTML, mimetype="text/html", headers={"Cache-Control":"no-store"})
-    if tail=="editor" and request.method=="GET" and kind in ("stone","haul"):
-        return Response(VISUAL_INSPECTION_HTML, mimetype="text/html", headers={"Cache-Control":"no-store"})
     if kind not in ("stone", "haul"):
         return error("Unknown viewer", 404)
     if request.method == "POST" and request.headers.get("Origin") != request.host_url.rstrip("/"):
@@ -1830,11 +1826,9 @@ def inspection_proxy(kind, tail):
               "frame.jpg", "stone-edit-frame.jpg", "stone-area"}
         posts={"feedback", "stone-area"}
     else:
-        if tail=="" and request.method=="GET":
-            return Response(HAUL_INSPECTION_HTML, mimetype="text/html", headers={"Cache-Control":"no-store"})
         base=net.truck.rstrip("/")
-        gets={"calibrate", "status", "frame.jpg", "raw.jpg", "shared-config"}
-        posts={"shared-config"}
+        gets={"", "calibrate", "status", "frame.jpg", "zones", "capture"}
+        posts={"zones"}
     evidence=kind=="stone" and re.fullmatch(r"evidence/[0-9a-f]{32}(?:\.raw)?\.jpg", tail)
     if request.method=="GET" and tail not in gets and not evidence:
         return error("Unknown viewer resource", 404)
