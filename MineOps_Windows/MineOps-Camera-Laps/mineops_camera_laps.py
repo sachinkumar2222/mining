@@ -21,6 +21,64 @@ import numpy as np
 import requests
 
 LEVELS = ("1", "2", "3")
+DEFAULT_LOAD_THRESHOLD = 10.0
+
+# Match the locally verified v3 detector when SciPy is available.
+# OpenCV implements the same morphology, components and convex hull if not.
+try:
+    from scipy import ndimage as nd
+    from scipy.spatial import ConvexHull, QhullError
+except ImportError:
+    nd = None
+
+
+def load_threshold(value):
+    if type(value) not in (int, float) or not 1 <= value <= 90:
+        raise ValueError("Load threshold must be between 1 and 90 percent.")
+    return float(value)
+
+
+def components(mask, morphology):
+    if nd is not None:
+        mask = getattr(nd, "binary_" + morphology)(mask, iterations=1)
+        labels, _ = nd.label(mask)
+        return labels, nd.find_objects(labels)
+    kernel = np.array([[0,1,0],[1,1,1],[0,1,0]], dtype=np.uint8)
+    # Explicit zero padding matches scipy.ndimage's border convention.
+    image = mask.astype(np.uint8)
+    def erode(a):
+        return cv2.erode(a, kernel, borderType=cv2.BORDER_CONSTANT, borderValue=0)
+    def dilate(a):
+        return cv2.dilate(a, kernel, borderType=cv2.BORDER_CONSTANT, borderValue=0)
+    image = erode(dilate(image)) if morphology == "closing" else dilate(erode(image))
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(image, connectivity=4)
+    return labels, [(slice(y,y+h),slice(x,x+w)) for x,y,w,h,_ in stats[1:]]
+
+
+def hull_equations(body):
+    pts = np.column_stack(np.nonzero(body))
+    if nd is not None:
+        try:
+            return ConvexHull(pts).equations
+        except QhullError:
+            return []
+    # Use (row, column) throughout, including the normalized hull equations.
+    polygon = cv2.convexHull(pts.astype(np.int32)).reshape(-1,2).astype(float)
+    if len(polygon) < 3:
+        return []
+    center = polygon.mean(axis=0)
+    equations = []
+    for a,b in zip(polygon, np.roll(polygon,-1,axis=0)):
+        edge = b-a
+        norm = np.linalg.norm(edge)
+        if norm == 0:
+            continue
+        normal = np.array([edge[1],-edge[0]])/norm
+        offset = -normal @ a
+        if normal @ center + offset > 0:
+            normal, offset = -normal, -offset
+        equations.append((*normal,offset))
+    return equations
 
 
 class FinishGate:
@@ -92,10 +150,10 @@ class FFmpegCapture:
     """Read RTSP frames via ffmpeg image2pipe (mjpeg) with OpenCV-compatible interface."""
 
     def __init__(self, url, transport="tcp"):
-        cmd = ["ffmpeg", "-loglevel", "error", "-fflags", "nobuffer", "-flags", "low_delay"]
+        cmd = ["ffmpeg", "-nostdin", "-loglevel", "error"]
         if transport in ("tcp", "udp"):
-            cmd += ["-rtsp_transport", transport]
-        cmd += ["-i", url, "-an", "-sn", "-f", "image2pipe", "-vcodec", "mjpeg", "-q:v", "3", "-r", "15", "pipe:1"]
+            cmd += ["-rtsp_transport", transport, "-timeout", "6000000"]
+        cmd += ["-i", url, "-an", "-sn", "-f", "image2pipe", "-vcodec", "mjpeg", "-q:v", "3", "-fps_mode", "passthrough", "pipe:1"]
         self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
         self.buf = bytearray()
 
@@ -404,7 +462,122 @@ def send_loading_events(config, token, stop, events):
                 stop.wait(.15)
 
 
-ZONE_EDITOR = '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">\n<title>Haulage detection</title>\n<style>\n*{box-sizing:border-box}body{margin:0;background:#141a20;color:#dce6ef;font:14px system-ui}main{max-width:1500px;margin:auto;padding:22px}h1,h2,p{margin:0}h1{font-size:27px;font-weight:550}h2{font-size:16px}p,small{color:#9eafbd;line-height:1.5}.tag{color:#e7b761;letter-spacing:2px;font-size:11px;margin-bottom:6px}.levels,.grid{display:grid;gap:14px;margin-top:18px}.levels{grid-template-columns:repeat(3,1fr)}.grid{grid-template-columns:minmax(0,2.5fr) minmax(240px,1fr)}.card{background:#202932;border:1px solid #36434f;border-radius:10px;padding:16px}.status{display:block;color:#e7b761;font-size:18px;margin:5px 0}.good{color:#64d69b}.count{font-size:24px;font-weight:600}.feed{background:#10151a;border-radius:6px;margin-top:12px;overflow:hidden;min-height:100px;display:grid;place-items:center}canvas{display:block;width:100%;height:auto;touch-action:none;cursor:crosshair}button,input,select{font:inherit;border:1px solid #475665;background:#29343e;color:#dce6ef;border-radius:7px;padding:9px 12px}button{cursor:pointer}button.active,.primary{background:#e7b761;color:#1a2026;border-color:#e7b761}.row{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}label{display:block;color:#a9b9c7;margin:14px 0 5px}input,select{width:100%}#message{margin-top:10px;color:#e7b761;min-height:20px}.hint{margin-top:10px}@media(max-width:760px){.grid,.levels{grid-template-columns:1fr}main{padding:12px}}\n</style>\n<main>\n<a style="float:right;color:#efbe69" href="./">Back to live view</a><div class="tag">MINEOPS · HAULAGE</div><h1>Haulage detection</h1>\n<p>Three levels, three independent load zones and counts.</p>\n<div class="levels" id="cards"></div>\n<div class="grid">\n<section class="card"><h2>Live truck camera</h2><div class="feed"><canvas id="view" width="1280" height="720"></canvas></div><p class="hint" id="feedmsg">Waiting for camera…</p></section>\n<section class="card"><h2>Zone setup</h2>\n<label for="level">Level</label><select id="level"><option value="1">Level 1</option><option value="2">Level 2</option><option value="3">Level 3</option></select>\n<p class="hint">Draw one box around a single lane. Fit one whole truck with a small margin. Keep other lanes and yellow objects outside.</p>\n<div class="row"><button id="move" class="active">Move</button><button id="zone">Draw zone</button></div>\n<button id="freeze">Freeze image</button>\n\n<div class="row"><button id="save" class="primary">Save selected level</button></div>\n<p id="message" role="status"></p><small>Only loaded trucks count. No sample captures required.</small>\n</section></div></main>\n<script>\nconst $=id=>document.getElementById(id);\nconst base=\'\';\nconst canvas=$(\'view\'),ctx=canvas.getContext(\'2d\'),raw=document.createElement(\'canvas\'),rc=raw.getContext(\'2d\');\nlet zones={\'1\':null,\'2\':null,\'3\':null},mode=\'move\',frozen=false,start=null,ready=false,level=\'1\',dirty={};\nfunction msg(s){$(\'message\').textContent=s}\nfunction modeTo(m){mode=m;$(\'move\').classList.toggle(\'active\',m===\'move\');$(\'zone\').classList.toggle(\'active\',m===\'zone\');}\nfunction freeze(v){frozen=v;$(\'freeze\').textContent=v?\'Resume live\':\'Freeze image\'}\nfunction render(){\n if(!ready)return;ctx.drawImage(raw,0,0);const z=zones[level];if(!z)return;\n for(const [rect,color] of [[z.roi,\'#ffb648\']]){\n if(rect){ctx.strokeStyle=color;ctx.lineWidth=Math.max(2,canvas.width/450);ctx.strokeRect(...rect)}}\n}\nfunction point(e){const r=canvas.getBoundingClientRect();return [Math.max(0,Math.min(canvas.width-1,Math.round((e.clientX-r.left)*canvas.width/r.width))),Math.max(0,Math.min(canvas.height-1,Math.round((e.clientY-r.top)*canvas.height/r.height)))]}\n$(\'level\').onchange=()=>{level=$(\'level\').value;modeTo(\'move\');render();msg(\'\')};\n$(\'move\').onclick=()=>modeTo(\'move\');\n$(\'zone\').onclick=()=>modeTo(\'zone\');$(\'freeze\').onclick=()=>freeze(!frozen);\nlet original=null;\ncanvas.onpointerdown=e=>{\n if(!ready||start)return;\n freeze(true); start=point(e); canvas.setPointerCapture(e.pointerId);\n original=zones[level];\n if(mode===\'move\'){\n  if(!original?.roi){modeTo(\'zone\');return}\n  const [x,y,w,h]=original.roi;\n  if(start[0]<x||start[1]<y||start[0]>x+w||start[1]>y+h){start=null;msg(\'Drag inside the amber box, or select Draw zone.\')}\n }\n};\nfunction moved(e){\n const [x,y,w,h]=original.roi,[px,py]=point(e);\n const dx=Math.max(-x,Math.min(raw.width-x-w,px-start[0])),dy=Math.max(-y,Math.min(raw.height-y-h,py-start[1]));\n const shift=([a,b,c,d])=>[a+dx,b+dy,c,d];\n return {...original,roi:shift(original.roi),sample:original.sample?shift(original.sample):null};\n}\nfunction rect(a,b){return [Math.min(a[0],b[0]),Math.min(a[1],b[1]),Math.abs(a[0]-b[0]),Math.abs(a[1]-b[1])]}\ncanvas.onpointermove=e=>{if(!start)return;if(mode==="move"){zones[level]=moved(e);render();return}render();const r=rect(start,point(e));ctx.strokeStyle=mode===\'zone\'?\'#ffb648\':\'#4ade80\';ctx.strokeRect(...r)};\ncanvas.onpointerup=e=>{\n if(!start)return;\n if(mode==="move"){zones[level]=moved(e);start=null;dirty[level]=true;render();msg(\'Position changed. Save selected level.\');return}\n const r=rect(start,point(e));start=null;\n if(r[2]<16||r[3]<16){msg(\'Draw a larger rectangle.\');render();return}\n zones[level]={roi:r,size:[raw.width,raw.height]};dirty[level]=true;render();msg("Save selected level.");\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n};\ncanvas.onpointercancel=()=>{if(start)zones[level]=original;start=null;render()};\n$(\'save\').onclick=async()=>{\n const selected=level;const z=zones[level];if(!z?.roi){msg(\'Draw a zone first.\');return}\n\n try{const r=await fetch(\'zones\',{method:\'POST\',headers:{\'Content-Type\':\'application/json\'},body:JSON.stringify({level,zone:z})});\n const d=await r.json();if(!r.ok)throw Error(d.error||\'Save failed\');dirty[selected]=false;msg(\'Level \'+selected+\' saved.\');if(level===selected){freeze(false);modeTo(\'move\');}\n }catch(e){msg(e.message)}\n};\nfor(const k of [\'1\',\'2\',\'3\']){const c=document.createElement(\'section\');c.className=\'card\';c.innerHTML=\'<small>LEVEL \'+k+\'</small><b class="status" id="s\'+k+\'">Connecting</b><span class="count" id="c\'+k+\'">—</span> <small>laps</small>\';$(\'cards\').append(c)}\nasync function init(){try{const r=await fetch(\'zones\',{cache:\'no-store\'});if(!r.ok)throw Error();const c=await r.json();for(const k of [\'1\',\'2\',\'3\'])if(!dirty[k])zones[k]=c.zones?.[k]||null;render()}catch{setTimeout(init,3000)}}\nasync function poll(){try{const r=await fetch(\'status\',{cache:\'no-store\'});if(!r.ok)throw Error();const d=await r.json();for(const k of [\'1\',\'2\',\'3\']){const s={state:d.live[k],count:d.laps[k]};$(\'s\'+k).textContent=({"LOAD DETECTED":"Load truck","LOAD TRUCK":"Load truck","LOADED":"Load truck","EMPTY TRUCK":"Empty truck","EMPTY":"Empty truck"})[s.state]||\'\';$(\'s\'+k).classList.toggle(\'good\',s.state===\'LOADED\');$(\'c\'+k).textContent=s.count}}catch{}setTimeout(poll,700)}\nasync function imageLoop(){if(!frozen&&!start){try{const r=await fetch(\'capture?kind=live\',{cache:\'no-store\'});if(!r.ok)throw Error();const img=await createImageBitmap(await r.blob());\n if(frozen||start){img.close();setTimeout(imageLoop,250);return}\n if(raw.width!==img.width||raw.height!==img.height){raw.width=canvas.width=img.width;raw.height=canvas.height=img.height}\n rc.drawImage(img,0,0);img.close();ready=true;render();$(\'feedmsg\').textContent=\'Live image · amber = selected zone\';\n }catch{$(\'feedmsg\').textContent=\'Camera unavailable. Check logs/truck-laps.log.\'}}setTimeout(imageLoop,180)}\ninit();poll();imageLoop();\n</script></html>'
+ZONE_EDITOR = r"""<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Haulage detection</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#141a20;color:#dce6ef;font:14px system-ui}main{max-width:1500px;margin:auto;padding:22px}h1,h2,p{margin:0}h1{font-size:27px;font-weight:550}h2{font-size:16px}p,small{color:#9eafbd;line-height:1.5}.tag{color:#e7b761;letter-spacing:2px;font-size:11px;margin-bottom:6px}.levels,.grid{display:grid;gap:14px;margin-top:18px}.levels{grid-template-columns:repeat(3,1fr)}.grid{grid-template-columns:minmax(0,2.5fr) minmax(240px,1fr)}.card{background:#202932;border:1px solid #36434f;border-radius:10px;padding:16px}.status{display:block;color:#e7b761;font-size:18px;margin:5px 0}.good{color:#64d69b}.count{font-size:24px;font-weight:600}.feed{background:#10151a;border-radius:6px;margin-top:12px;overflow:hidden;min-height:100px;display:grid;place-items:center}canvas{display:block;width:100%;height:auto;touch-action:none;cursor:crosshair}button,input,select{font:inherit;border:1px solid #475665;background:#29343e;color:#dce6ef;border-radius:7px;padding:9px 12px}button{cursor:pointer}button.active,.primary{background:#e7b761;color:#1a2026;border-color:#e7b761}.row{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}label{display:block;color:#a9b9c7;margin:14px 0 5px}input,select{width:100%}#message{margin-top:10px;color:#e7b761;min-height:20px}.hint{margin-top:10px}@media(max-width:760px){.grid,.levels{grid-template-columns:1fr}main{padding:12px}}
+.dimensions label{flex:1;min-width:80px;margin:0}.dimensions input{display:block;margin-top:4px}.thresholds{margin-top:18px}.thresholds input[type=range]{padding:0;accent-color:#e7b761}.thresholds label{margin:0}.thresholds output{color:#e7b761;font-weight:700}.score{display:block;margin-top:6px}.thresholds .row{align-items:center}#threshold-msg{color:#e7b761}button:disabled{opacity:.5;cursor:default}</style>
+<main>
+<a style="float:right;color:#efbe69" href="./">Back to live view</a><div class="tag">MINEOPS · HAULAGE</div><h1>Haulage detection</h1>
+<p>Three levels, three independent load zones and counts.</p>
+<div class="levels" id="cards"></div>
+<div class="grid">
+<section class="card"><h2>Live truck camera</h2><div class="feed"><canvas id="view" width="1280" height="720"></canvas></div><p class="hint" id="feedmsg">Waiting for camera…</p></section>
+<section class="card"><h2>Zone setup</h2>
+<label for="level">Level</label><select id="level"><option value="1">Level 1</option><option value="2">Level 2</option><option value="3">Level 3</option></select>
+<p class="hint">Draw one box around a single lane. Fit one whole truck with a small margin. Drag inside to move; drag an amber corner or edge to resize. Keep other lanes and yellow objects outside.</p>
+<div class="row"><button id="edit" class="active">Move / resize</button><button id="draw">Draw zone</button></div>
+<div class="row dimensions"><label>Width (px)<input id="w" type="number" min="16"></label><label>Height (px)<input id="h" type="number" min="16"></label></div>
+<button id="freeze">Freeze image</button>
+
+<div class="row"><button id="save" class="primary">Save selected level</button></div>
+<p id="message" role="status"></p><small>Only loaded trucks count. No sample captures required.</small>
+</section></div>
+<section class="card thresholds"><h2>Load detection thresholds</h2><p class="hint">Default: 10% for every level. Raise a threshold if empty trucks are counted; lower it if loaded trucks are missed. Changes apply only after saving.</p>
+<div class="levels" id="thresholds"></div><div class="row"><button class="primary" id="save-thresholds">Save thresholds</button><span id="threshold-msg" role="status"></span></div>
+<small>Load score is the largest dark area inside the estimated truck outline, as a percentage of that outline. Only a loaded passage counts as one lap.</small></section></main>
+<script>
+const $=id=>document.getElementById(id), c=$('view'),ctx=c.getContext('2d'),raw=document.createElement('canvas'),rc=raw.getContext('2d');
+const keys=['1','2','3'],clamp=(v,a,b)=>Math.min(b,Math.max(a,v));
+let level='1',zones={},dirty={},thresholds={},ready=false,loaded=false,frozen=false,drag=null,mode='draw',live=false,saving=false;
+function msg(s){$('message').textContent=s}
+function pause(v){frozen=v;$('freeze').textContent=v?'Resume live':'Freeze image';$('feedmsg').textContent=v?'Frozen preview · detection continues':live?'Live · amber = selected zone':'Waiting for camera…'}
+$('freeze').onclick=()=>pause(!frozen);
+function handles([x,y,w,h]){return {nw:[x,y],n:[x+w/2,y],ne:[x+w,y],e:[x+w,y+h/2],se:[x+w,y+h],s:[x+w/2,y+h],sw:[x,y+h],w:[x,y+h/2]}}
+function valid(k){return ready&&zones[k]?.roi&&zones[k].size.join()=== [raw.width,raw.height].join()}
+function render(){
+ if(!ready)return;ctx.drawImage(raw,0,0);
+ const u=raw.width/Math.max(1,c.getBoundingClientRect().width);
+ for(const k of [...keys.filter(k=>k!==level),level]){
+ if(!valid(k))continue;const box=zones[k].roi,[x,y,w,h]=box;
+ ctx.strokeStyle=k===level?'#ffba42':'#5fe7d6';ctx.lineWidth=2*u;ctx.strokeRect(...box);
+ ctx.fillStyle='#101820';ctx.fillRect(x,Math.max(0,y-23*u),26*u,18*u);
+ ctx.fillStyle=ctx.strokeStyle;ctx.font='bold '+(12*u)+'px sans-serif';ctx.fillText('L'+k,x+4*u,Math.max(0,y-23*u)+14*u);
+ if(k===level&&mode==='edit')for(const [a,b] of Object.values(handles(box))){ctx.fillStyle='#161616';ctx.fillRect(a-5*u,b-5*u,10*u,10*u);ctx.fillStyle='#ffba42';ctx.fillRect(a-4*u,b-4*u,8*u,8*u)}
+ }}
+function dims(){const b=valid(level)?zones[level].roi:null;$('w').value=b?.[2]??'';$('h').value=b?.[3]??'';$('w').max=raw.width;$('h').max=raw.height}
+function setMode(m){mode=m;for(const id of ['edit','draw'])$(id).classList.toggle('active',id===m);render()}
+function select(k){if(drag||saving){$('level').value=level;return}level=k;$('level').value=k;dims();setMode(valid(k)?'edit':'draw');msg(dirty[k]?'Unsaved changes':zones[k]&&ready&&!valid(k)?'Resolution changed. Draw a new zone.':'')}
+$('level').onchange=()=>select($('level').value);
+for(const k of keys){
+ const el=document.createElement('section');el.className='card';el.innerHTML='<small>LEVEL '+k+'</small><b class="status" id="s'+k+'"></b><span class="count" id="c'+k+'">—</span> <small>laps</small><small class="score" id="score'+k+'">Waiting for camera</small>';$('cards').append(el);
+ const slider=document.createElement('label');slider.innerHTML='Level '+k+' · <output id="pct'+k+'">10</output>%<input id="t'+k+'" type="range" min="1" max="90" step=".5" value="10" disabled>';$('thresholds').append(slider);
+ $('t'+k).oninput=()=>{$('pct'+k).textContent=$('t'+k).value;$('threshold-msg').textContent='Unsaved thresholds';}
+}
+$('save-thresholds').disabled=true;
+$('edit').onclick=()=>setMode(valid(level)?'edit':'draw');$('draw').onclick=()=>setMode('draw');
+function pos(e){const r=c.getBoundingClientRect();return [clamp(Math.round((e.clientX-r.left)*raw.width/r.width),0,raw.width),clamp(Math.round((e.clientY-r.top)*raw.height/r.height),0,raw.height)]}
+function hit([a,b]){
+ if(!valid(level)||mode==='draw')return 'draw';
+ const box=zones[level].roi,[x,y,w,h]=box,d=Math.min(11*raw.width/Math.max(1,c.getBoundingClientRect().width),w/3,h/3);
+ for(const [id,[i,j]] of Object.entries(handles(box)))if(Math.abs(i-a)<=d&&Math.abs(j-b)<=d)return id;
+ return a>=x&&a<=x+w&&b>=y&&b<=y+h?'move':'';
+}
+function apply(box){zones[level]={size:[raw.width,raw.height],roi:box};dims();render()}
+function changed(){dirty[level]=true;msg('Unsaved changes · click Save selected level.')}
+c.onpointerdown=e=>{if(!ready||!loaded||saving||drag||e.button!==0)return;
+ const p=pos(e),id=hit(p);if(!id){msg('Choose Draw zone to replace the rectangle.');return}
+ drag={id,p,old:zones[level],pointer:e.pointerId};c.setPointerCapture(e.pointerId);pause(true)};
+c.onpointermove=e=>{
+ if(!ready)return;const [a,b]=pos(e);
+ if(!drag){const t=hit([a,b]);c.style.cursor=t==='draw'?'crosshair':t==='move'?'move':t?t+'-resize':'default';return}
+ if(e.pointerId!==drag.pointer)return;
+ const {id,p,old}=drag;
+ if(id==='draw'){apply([Math.min(a,p[0]),Math.min(b,p[1]),Math.abs(a-p[0]),Math.abs(b-p[1])]);return}
+ let [x,y,w,h]=old.roi,r=x+w,s=y+h,dx=a-p[0],dy=b-p[1];
+ if(id==='move'){apply([clamp(x+dx,0,raw.width-w),clamp(y+dy,0,raw.height-h),w,h]);return}
+ if(id.includes('w'))x=clamp(x+dx,0,r-16);
+ if(id.includes('e'))r=clamp(r+dx,x+16,raw.width);
+ if(id.includes('n'))y=clamp(y+dy,0,s-16);
+ if(id.includes('s'))s=clamp(s+dy,y+16,raw.height);
+ apply([x,y,r-x,s-y])};
+function cancel(){if(drag){zones[level]=drag.old;drag=null;dims();render()}}
+c.onpointercancel=cancel;c.onlostpointercapture=cancel;
+c.onpointerup=e=>{if(!drag||e.pointerId!==drag.pointer)return;c.onpointermove(e);
+ const b=zones[level].roi;if(Math.min(b[2],b[3])<16){cancel();msg('Minimum size is 16 × 16 pixels.');return}
+ drag=null;setMode('edit');changed()};
+for(const id of ['w','h'])$(id).onchange=()=>{
+ if(!valid(level)||saving){dims();return}const [x,y,w0,h0]=zones[level].roi,w=clamp(Math.round(+$('w').value||w0),16,raw.width),h=clamp(Math.round(+$('h').value||h0),16,raw.height);
+ apply([Math.min(x,raw.width-w),Math.min(y,raw.height-h),w,h]);changed()};
+async function post(data){const r=await fetch('zones',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});const d=await r.json();if(!r.ok)throw Error(d.error||'Request failed');return d}
+$('save').onclick=async()=>{
+ if(!loaded||drag||saving)return;
+ if(!valid(level)){msg('Draw a zone on the current camera image first.');return}
+ saving=true;$('save').disabled=true;
+ try{await post({level,zone:zones[level]});dirty[level]=false;pause(false);msg('Level '+level+' saved. Clear the lane to arm detection.')}
+ catch(e){msg(e.message)}finally{saving=false;$('save').disabled=false}};
+$('save-thresholds').onclick=async()=>{
+ if(!loaded||saving||drag)return;
+ saving=true;$('save-thresholds').disabled=true;for(const k of keys)$('t'+k).disabled=true;
+ try{const d=await post({thresholds:Object.fromEntries(keys.map(k=>[k,+$('t'+k).value]))});thresholds=d.thresholds;$('threshold-msg').textContent='Thresholds saved and applied. Clear the lane after changes.'}
+ catch(e){$('threshold-msg').textContent=e.message}finally{saving=false;$('save-thresholds').disabled=false;for(const k of keys)$('t'+k).disabled=false}};
+async function init(){
+ try{const r=await fetch('zones',{cache:'no-store'});if(!r.ok)throw Error();const d=await r.json();
+ zones=d.zones||{};thresholds=d.thresholds||{};
+ for(const k of keys){const t=thresholds[k]??10;$('t'+k).value=t;$('pct'+k).textContent=t;$('t'+k).disabled=false}
+ loaded=true;$('save-thresholds').disabled=false;select(level)}
+ catch{msg('Could not read saved zones. Retrying…');setTimeout(init,2000)}}
+async function poll(){try{
+ const r=await fetch('status',{cache:'no-store'});if(!r.ok)throw Error();const d=await r.json();live=d.camera_online;
+ c.style.opacity=live||frozen?'1':'.32';
+ if(!frozen)$('feedmsg').textContent=live?'Live · drag amber handles to resize':'Camera unavailable · counting paused';
+ for(const k of keys){const r=d.results?.[k],state=d.live?.[k];$('c'+k).textContent=d.laps[k];$('s'+k).textContent=({LOADED:'Load truck',EMPTY:'Empty truck','SETUP REQUIRED':'Adjust zone'})[state]||'';$('s'+k).classList.toggle('good',state==='LOADED');
+ $('score'+k).textContent=dirty[k]?'Unsaved zone · using previous settings':!live?'Waiting for camera':!r?'Draw or adjust zone':'Load score '+r.score+'% / '+r.threshold+'% · '+(r.armed?'Armed':'Wait for lane to clear')}
+ }catch{live=false;if(!frozen){c.style.opacity='.32';$('feedmsg').textContent='Detector unavailable'}}
+ setTimeout(poll,350)}
+async function loop(){try{if(!frozen&&!drag){const r=await fetch('capture?kind=live',{cache:'no-store'});if(r.ok){const img=await createImageBitmap(await r.blob());if(!frozen&&!drag){const resize=!ready||raw.width!==img.width||raw.height!==img.height;if(resize){raw.width=c.width=img.width;raw.height=c.height=img.height}rc.drawImage(img,0,0);ready=true;if(resize)select(level);render()}img.close()}}}catch{}setTimeout(loop,live?140:750)}
+pause(false);init();poll();loop();
+</script></html>"""
 
 class Gate:
     def __init__(self,armed=True):
@@ -453,39 +626,45 @@ def validate_zone(z):
         raise ValueError("Keep a box at least 16 pixels wide and high inside the feed.")
     return {"roi":roi,"size":size}
 
-def classify(crop):
-    # Yellow/orange body or pale glare on the toy. Only consider a dark
-    # load if it lies between opposing sides of the truck, not beside it.
+def classify(crop, threshold=DEFAULT_LOAD_THRESHOLD, level="1"):
     b,g,r=np.moveaxis(crop.astype(np.int16),2,0)
-    yellow=(r>115)&(g>65)&(g*10>=r*4)&(r*10>=g*8)&(r-b>45)&(g-b>18)
-    if yellow.sum()<max(25,yellow.size*.022):return "UNDETECTED",0
-    rim=yellow|((r>204)&(g>195)&(b>145))
-    yy,xx=np.nonzero(rim)
-    if min(np.ptp(xx),np.ptp(yy))<9:return "UNDETECTED",0
-    if abs(float(xx.min()+xx.max())/r.shape[1]-1)>.32 or abs(float(yy.min()+yy.max())/r.shape[0]-1)>.32:return "PASSING",0
-    # Fill the hull of the rim with directional projection bounds.
-    Y,X=np.ogrid[:r.shape[0],:r.shape[1]]
-    inside=np.ones_like(rim)
-    for u,v in ((1,0),(0,1),(1,1),(1,-1),(2,1),(2,-1),(1,2),(1,-2)):
-        p=u*xx+v*yy
-        q=u*X+v*Y
-        inside&=(q>=p.min()+1)&(q<=p.max()-1)
-    pale=(r>228)&(g>220)&(b>170)
-    boost=40 if pale.sum()>yellow.sum() else 0
-    dark=inside&~rim&(r<152+boost)&(g<162+boost)&(b<170+boost)&(r-g<25)&(r-b<32)
-    # Reject sparse specks or thin rail lines.
-    m=np.pad(dark.astype(np.int32),2).cumsum(0).cumsum(1)
-    dense=(m[4:,4:]-m[:-4,4:]-m[4:,:-4]+m[:-4,:-4])>=13
-    score=float(dense.sum()/max(1,inside.sum()))
-    if dense.sum()>=25 and score>=.085:return "LOADED",round(score,3)
-    return "EMPTY",round(score,3)
-
+    yellow=(r>175)&(g>103)&(r-b>58)&(g-b>42)&(g*10>=r*5)
+    white=(r>220)&(g>222)&(b>182)&(r+16>=b)
+    paint=(white|yellow) if level=="1" else yellow
+    lab,boxes=components(paint,"closing")
+    H,W=r.shape
+    state="UNDETECTED"
+    best=0
+    for i,box in enumerate(boxes,1):
+        y,x=box
+        w,h=x.stop-x.start,y.stop-y.start
+        if min(w,h)<12 or max(w,h)<23:continue
+        body=lab[box]==i
+        if body.sum()<200 or body.mean()<.22:continue
+        state="PASSING"
+        if abs(x.start+x.stop-W)>.56*W or abs(y.start+y.stop-H)>.72*H:continue
+        if x.start<3 or x.stop>W-3:continue
+        # Estimate the enclosed bed using a filled convex silhouette.
+        border=hull_equations(body)
+        if len(border)==0:continue
+        yy,xx=np.indices(body.shape)
+        inside=np.ones(body.shape,bool)
+        for a,c,d in border:
+            inside&=(a*yy+c*xx+d<=-1)
+        dark=inside&~paint[box]&(r[box]<183)&(g[box]<196)&(b[box]<198)&(r[box]-g[box]<23)
+        areas=np.bincount(components(dark,"opening")[0].ravel())
+        score=areas[1:].max()/max(1,inside.sum()) if len(areas)>1 else 0
+        best=max(best,score)
+        state="EMPTY"
+    return ("LOADED" if best*100>=threshold else state),round(float(best),3)
 
 def watch_camera(config, store, stop, previews, preview_lock, events):
     levels = config["levels"]
-    gates = {level: Gate() for level in LEVELS}
+    gates = {level: Gate(False) for level in LEVELS}
     dump_gate = DumpGate()
     revision = None
+    saved_zone_keys = {}
+    saved_dump = None
     while not stop.is_set():
         cap = None
         try:
@@ -513,24 +692,35 @@ def watch_camera(config, store, stop, previews, preview_lock, events):
                 if revision != config.get("_revision", 0):
                     revision = config.get("_revision", 0)
                     levels = config["levels"]
-                    for gate in gates.values():
-                        gate.reset()
-                    dump_gate.reset()
+                    # Only re-arm edited levels, and require a clear lane first.
+                    for level in LEVELS:
+                        spec = levels[level]
+                        key = (spec.get("roi"), spec.get("size"), spec.get("threshold", DEFAULT_LOAD_THRESHOLD))
+                        if saved_zone_keys.get(level) != key:
+                            gates[level] = Gate(False)
+                            saved_zone_keys[level] = key
+                    if saved_dump != config.get("dump_zone", {}):
+                        dump_gate.reset()
+                        saved_dump = config.get("dump_zone", {})
                 dump = config.get("dump_zone", {})
                 live = {}
+                results = {}
                 preview = frame.copy()
                 for level in LEVELS:
                     spec = levels[level]
                     gate = gates[level]
                     if not spec.get("roi") or spec.get("size") != [frame.shape[1], frame.shape[0]]:
                         live[level] = "SETUP REQUIRED"
-                        gate.reset()
+                        gates[level] = Gate(False)
                         continue
-                    observation, _ = classify(finish_roi(frame, spec))
+                    threshold = spec.get("threshold", DEFAULT_LOAD_THRESHOLD)
+                    observation, score = classify(finish_roi(frame, spec), threshold, level)
                     if gate.update(observation, now):
                         store.count_lap(level)
                     state = gate.display(now)
                     live[level] = state
+                    results[level] = {"score": round(score*100,1), "seen": observation,
+                                      "armed": gate.armed, "threshold": threshold}
                     if previews.get("live", {}).get(level) != state:
                         store.classify(level, state)
                     x, y, w, h = spec["roi"]
@@ -557,15 +747,14 @@ def watch_camera(config, store, stop, previews, preview_lock, events):
                     previews["1-3"] = preview
                     previews["raw"] = (now, frame.copy())
                     previews["live"] = live
+                    previews["results"] = results
         except (ValueError, cv2.error) as exc:
             print(f"Camera: {exc}", flush=True)
         finally:
             if cap is not None:
                 cap.release()
             with preview_lock:
-                raw = previews.get("raw")
-                if not raw or time.monotonic() - raw[0] > 8:
-                    previews.clear()
+                previews.clear()
         if not stop.is_set():
             print("Camera: reconnecting RTSP", flush=True)
             stop.wait(.5)
@@ -725,6 +914,16 @@ def start_feed_server(previews, lock, store, config, config_path):
     def save_zones(data):
         if not isinstance(data, dict):
             raise ValueError("Expected zone settings.")
+        if "thresholds" in data:
+            values = data["thresholds"]
+            if not isinstance(values, dict) or set(values) != set(LEVELS):
+                raise ValueError("Supply thresholds for all three levels.")
+            thresholds = {k:load_threshold(values[k]) for k in LEVELS}
+            updated = json.loads(json.dumps(config))
+            for k,value in thresholds.items():
+                updated["levels"][k]["threshold"] = value
+            persist_zones(updated)
+            return {"saved": True, "thresholds": thresholds}
         if "level" in data:
             level = data["level"]
             if level not in LEVELS or not isinstance(data.get("zone"), dict):
@@ -889,11 +1088,17 @@ setInterval(refresh,600);refresh();
                 self.reply(200, body.encode(), "text/html; charset=utf-8")
             elif url.path == "/status":
                 with lock:
-                    live = previews.get("live", {}).copy()
-                self.reply(200, {"laps": store.snapshot(), "live": live})
+                    raw = previews.get("raw")
+                    age = time.monotonic()-raw[0] if raw else None
+                    online = age is not None and age < 2
+                    live = previews.get("live", {}).copy() if online else {}
+                    results = previews.get("results", {}).copy() if online else {}
+                self.reply(200, {"laps": store.snapshot(), "live": live, "camera_online": online,
+                                 "results": results, "age": round(age,1) if age is not None else None})
             elif url.path == "/frame.jpg":
                 with lock:
-                    frame = previews.get("1-3")
+                    raw = previews.get("raw")
+                    frame = previews.get("1-3") if raw and time.monotonic()-raw[0]<2 else None
                 if frame is None:
                     self.reply(503, {"error": "Camera unavailable"})
                     return
@@ -907,6 +1112,7 @@ setInterval(refresh,600);refresh();
                         boxes = zone_boxes()
                         boxes["zones"] = {k: {key: config["levels"][k].get(key) for key in ("roi", "size")}
                                           for k in LEVELS if config["levels"][k].get("roi")}
+                        boxes["thresholds"] = {k: config["levels"][k].get("threshold", DEFAULT_LOAD_THRESHOLD) for k in LEVELS}
                         self.reply(200, boxes)
                 else:
                     kind = parse_qs(url.query).get("kind", [""])[0]
@@ -979,7 +1185,8 @@ def main():
         calibrate(config, args.config)
         return
     for level in LEVELS:
-        config.setdefault("levels", {}).setdefault(level, {})
+        spec = config.setdefault("levels", {}).setdefault(level, {})
+        spec["threshold"] = load_threshold(spec.get("threshold", DEFAULT_LOAD_THRESHOLD))
     token = os.getenv("MINEOPS_DEVICE_TOKEN")
     if not token:
         parser.error("Set MINEOPS_DEVICE_TOKEN to the existing MineOps device token.")
@@ -1023,8 +1230,8 @@ def main():
             if args.preview:
                 with preview_lock:
                     frames = previews.copy()
-                for level, frame in frames.items():
-                    cv2.imshow(f"Truck level {level}", frame)
+                if "1-3" in frames:
+                    cv2.imshow("Truck levels 1–3", frames["1-3"])
                 if cv2.waitKey(1) & 0xFF == ord("q"):
                     break
             stop.wait(0.05)
