@@ -2963,7 +2963,7 @@ async function refresh(version){
         await api("/inspection/session","POST",{});
         if(!frame.isConnected)return;
         frame.src="/api/inspection/"+frame.dataset.kind+"/";
-        $("inspection-edit").onclick=()=>{frame.src="/api/inspection/"+frame.dataset.kind+"/editor";};
+        $("inspection-edit").onclick=()=>{frame.src="/api/inspection/"+frame.dataset.kind+(frame.dataset.kind==="haul"?"/calibrate":"/editor");};
         frame.dataset.ready="1";
         $("inspection-message").textContent="";
       }catch(err){if(frame.isConnected)$("inspection-message").textContent=err.message;}

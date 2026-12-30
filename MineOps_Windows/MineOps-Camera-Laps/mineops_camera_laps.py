@@ -1,4 +1,4 @@
-"""Count one model truck per level using AMB82-MINI RTSP and a colored truck patch."""
+"""Count loaded yellow model trucks using one rectangular crossing per level."""
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -404,9 +404,86 @@ def send_loading_events(config, token, stop, events):
                 stop.wait(.15)
 
 
+ZONE_EDITOR = '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">\n<title>Haulage detection</title>\n<style>\n*{box-sizing:border-box}body{margin:0;background:#141a20;color:#dce6ef;font:14px system-ui}main{max-width:1500px;margin:auto;padding:22px}h1,h2,p{margin:0}h1{font-size:27px;font-weight:550}h2{font-size:16px}p,small{color:#9eafbd;line-height:1.5}.tag{color:#e7b761;letter-spacing:2px;font-size:11px;margin-bottom:6px}.levels,.grid{display:grid;gap:14px;margin-top:18px}.levels{grid-template-columns:repeat(3,1fr)}.grid{grid-template-columns:minmax(0,2.5fr) minmax(240px,1fr)}.card{background:#202932;border:1px solid #36434f;border-radius:10px;padding:16px}.status{display:block;color:#e7b761;font-size:18px;margin:5px 0}.good{color:#64d69b}.count{font-size:24px;font-weight:600}.feed{background:#10151a;border-radius:6px;margin-top:12px;overflow:hidden;min-height:100px;display:grid;place-items:center}canvas{display:block;width:100%;height:auto;touch-action:none;cursor:crosshair}button,input,select{font:inherit;border:1px solid #475665;background:#29343e;color:#dce6ef;border-radius:7px;padding:9px 12px}button{cursor:pointer}button.active,.primary{background:#e7b761;color:#1a2026;border-color:#e7b761}.row{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}label{display:block;color:#a9b9c7;margin:14px 0 5px}input,select{width:100%}#message{margin-top:10px;color:#e7b761;min-height:20px}.hint{margin-top:10px}@media(max-width:760px){.grid,.levels{grid-template-columns:1fr}main{padding:12px}}\n</style>\n<main>\n<a style="float:right;color:#efbe69" href="./">Back to live view</a><div class="tag">MINEOPS · HAULAGE</div><h1>Haulage detection</h1>\n<p>Three levels, three independent load zones and counts.</p>\n<div class="levels" id="cards"></div>\n<div class="grid">\n<section class="card"><h2>Live truck camera</h2><div class="feed"><canvas id="view" width="1280" height="720"></canvas></div><p class="hint" id="feedmsg">Waiting for camera…</p></section>\n<section class="card"><h2>Zone setup</h2>\n<label for="level">Level</label><select id="level"><option value="1">Level 1</option><option value="2">Level 2</option><option value="3">Level 3</option></select>\n<p class="hint">Draw one box around a single lane. Fit one whole truck with a small margin. Keep other lanes and yellow objects outside.</p>\n<div class="row"><button id="move" class="active">Move</button><button id="zone">Draw zone</button></div>\n<button id="freeze">Freeze image</button>\n\n<div class="row"><button id="save" class="primary">Save selected level</button></div>\n<p id="message" role="status"></p><small>Only loaded trucks count. No sample captures required.</small>\n</section></div></main>\n<script>\nconst $=id=>document.getElementById(id);\nconst base=\'\';\nconst canvas=$(\'view\'),ctx=canvas.getContext(\'2d\'),raw=document.createElement(\'canvas\'),rc=raw.getContext(\'2d\');\nlet zones={\'1\':null,\'2\':null,\'3\':null},mode=\'move\',frozen=false,start=null,ready=false,level=\'1\',dirty={};\nfunction msg(s){$(\'message\').textContent=s}\nfunction modeTo(m){mode=m;$(\'move\').classList.toggle(\'active\',m===\'move\');$(\'zone\').classList.toggle(\'active\',m===\'zone\');}\nfunction freeze(v){frozen=v;$(\'freeze\').textContent=v?\'Resume live\':\'Freeze image\'}\nfunction render(){\n if(!ready)return;ctx.drawImage(raw,0,0);const z=zones[level];if(!z)return;\n for(const [rect,color] of [[z.roi,\'#ffb648\']]){\n if(rect){ctx.strokeStyle=color;ctx.lineWidth=Math.max(2,canvas.width/450);ctx.strokeRect(...rect)}}\n}\nfunction point(e){const r=canvas.getBoundingClientRect();return [Math.max(0,Math.min(canvas.width-1,Math.round((e.clientX-r.left)*canvas.width/r.width))),Math.max(0,Math.min(canvas.height-1,Math.round((e.clientY-r.top)*canvas.height/r.height)))]}\n$(\'level\').onchange=()=>{level=$(\'level\').value;modeTo(\'move\');render();msg(\'\')};\n$(\'move\').onclick=()=>modeTo(\'move\');\n$(\'zone\').onclick=()=>modeTo(\'zone\');$(\'freeze\').onclick=()=>freeze(!frozen);\nlet original=null;\ncanvas.onpointerdown=e=>{\n if(!ready||start)return;\n freeze(true); start=point(e); canvas.setPointerCapture(e.pointerId);\n original=zones[level];\n if(mode===\'move\'){\n  if(!original?.roi){modeTo(\'zone\');return}\n  const [x,y,w,h]=original.roi;\n  if(start[0]<x||start[1]<y||start[0]>x+w||start[1]>y+h){start=null;msg(\'Drag inside the amber box, or select Draw zone.\')}\n }\n};\nfunction moved(e){\n const [x,y,w,h]=original.roi,[px,py]=point(e);\n const dx=Math.max(-x,Math.min(raw.width-x-w,px-start[0])),dy=Math.max(-y,Math.min(raw.height-y-h,py-start[1]));\n const shift=([a,b,c,d])=>[a+dx,b+dy,c,d];\n return {...original,roi:shift(original.roi),sample:original.sample?shift(original.sample):null};\n}\nfunction rect(a,b){return [Math.min(a[0],b[0]),Math.min(a[1],b[1]),Math.abs(a[0]-b[0]),Math.abs(a[1]-b[1])]}\ncanvas.onpointermove=e=>{if(!start)return;if(mode==="move"){zones[level]=moved(e);render();return}render();const r=rect(start,point(e));ctx.strokeStyle=mode===\'zone\'?\'#ffb648\':\'#4ade80\';ctx.strokeRect(...r)};\ncanvas.onpointerup=e=>{\n if(!start)return;\n if(mode==="move"){zones[level]=moved(e);start=null;dirty[level]=true;render();msg(\'Position changed. Save selected level.\');return}\n const r=rect(start,point(e));start=null;\n if(r[2]<16||r[3]<16){msg(\'Draw a larger rectangle.\');render();return}\n zones[level]={roi:r,size:[raw.width,raw.height]};dirty[level]=true;render();msg("Save selected level.");\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n};\ncanvas.onpointercancel=()=>{if(start)zones[level]=original;start=null;render()};\n$(\'save\').onclick=async()=>{\n const selected=level;const z=zones[level];if(!z?.roi){msg(\'Draw a zone first.\');return}\n\n try{const r=await fetch(\'zones\',{method:\'POST\',headers:{\'Content-Type\':\'application/json\'},body:JSON.stringify({level,zone:z})});\n const d=await r.json();if(!r.ok)throw Error(d.error||\'Save failed\');dirty[selected]=false;msg(\'Level \'+selected+\' saved.\');if(level===selected){freeze(false);modeTo(\'move\');}\n }catch(e){msg(e.message)}\n};\nfor(const k of [\'1\',\'2\',\'3\']){const c=document.createElement(\'section\');c.className=\'card\';c.innerHTML=\'<small>LEVEL \'+k+\'</small><b class="status" id="s\'+k+\'">Connecting</b><span class="count" id="c\'+k+\'">—</span> <small>laps</small>\';$(\'cards\').append(c)}\nasync function init(){try{const r=await fetch(\'zones\',{cache:\'no-store\'});if(!r.ok)throw Error();const c=await r.json();for(const k of [\'1\',\'2\',\'3\'])if(!dirty[k])zones[k]=c.zones?.[k]||null;render()}catch{setTimeout(init,3000)}}\nasync function poll(){try{const r=await fetch(\'status\',{cache:\'no-store\'});if(!r.ok)throw Error();const d=await r.json();for(const k of [\'1\',\'2\',\'3\']){const s={state:d.live[k],count:d.laps[k]};$(\'s\'+k).textContent=({"LOAD DETECTED":"Load truck","LOAD TRUCK":"Load truck","LOADED":"Load truck","EMPTY TRUCK":"Empty truck","EMPTY":"Empty truck"})[s.state]||\'\';$(\'s\'+k).classList.toggle(\'good\',s.state===\'LOADED\');$(\'c\'+k).textContent=s.count}}catch{}setTimeout(poll,700)}\nasync function imageLoop(){if(!frozen&&!start){try{const r=await fetch(\'capture?kind=live\',{cache:\'no-store\'});if(!r.ok)throw Error();const img=await createImageBitmap(await r.blob());\n if(frozen||start){img.close();setTimeout(imageLoop,250);return}\n if(raw.width!==img.width||raw.height!==img.height){raw.width=canvas.width=img.width;raw.height=canvas.height=img.height}\n rc.drawImage(img,0,0);img.close();ready=true;render();$(\'feedmsg\').textContent=\'Live image · amber = selected zone\';\n }catch{$(\'feedmsg\').textContent=\'Camera unavailable. Check logs/truck-laps.log.\'}}setTimeout(imageLoop,180)}\ninit();poll();imageLoop();\n</script></html>'
+
+class Gate:
+    def __init__(self,armed=True):
+        self.armed=armed
+        self.present=self.clear=None
+        self.hits=0
+        self.until=0
+        self.label="UNDETECTED"
+    def reset(self):
+        self.__init__(armed=self.armed)
+
+    def update(self,state,now):
+        if state=="UNDETECTED":
+            if self.clear is None:self.clear=now
+            self.hits=0
+            if now-self.clear>=.32:
+                self.armed=True
+                self.present=None
+            return False
+        if self.present is None:
+            self.label="UNDETECTED"
+            self.present=now
+        self.clear=None
+        self.hits=self.hits+1 if state=="LOADED" else 0
+        if self.hits>=2:
+            self.label="LOADED"
+            self.until=now+1
+            if self.armed:
+                self.armed=False
+                return True
+        elif state=="EMPTY" and now-self.present>.18 and self.armed:
+            self.label="EMPTY"
+            self.until=now+.7
+        return False
+    def display(self,now):
+        return self.label if now<self.until else "UNDETECTED"
+
+def validate_zone(z):
+    roi=z.get("roi"); size=z.get("size")
+    if not isinstance(roi,list) or len(roi)!=4 or any(type(v)!=int for v in roi):
+        raise ValueError("Draw one crossing rectangle.")
+    if not isinstance(size,list) or len(size)!=2 or any(type(v)!=int or not 1<=v<=8192 for v in size):
+        raise ValueError("Invalid camera dimensions.")
+    x,y,w,h=roi
+    if min(x,y)<0 or min(w,h)<16 or x+w>size[0] or y+h>size[1]:
+        raise ValueError("Keep a box at least 16 pixels wide and high inside the feed.")
+    return {"roi":roi,"size":size}
+
+def classify(crop):
+    # Yellow/orange body or pale glare on the toy. Only consider a dark
+    # load if it lies between opposing sides of the truck, not beside it.
+    b,g,r=np.moveaxis(crop.astype(np.int16),2,0)
+    yellow=(r>115)&(g>65)&(g*10>=r*4)&(r*10>=g*8)&(r-b>45)&(g-b>18)
+    if yellow.sum()<max(25,yellow.size*.022):return "UNDETECTED",0
+    rim=yellow|((r>204)&(g>195)&(b>145))
+    yy,xx=np.nonzero(rim)
+    if min(np.ptp(xx),np.ptp(yy))<9:return "UNDETECTED",0
+    if abs(float(xx.min()+xx.max())/r.shape[1]-1)>.32 or abs(float(yy.min()+yy.max())/r.shape[0]-1)>.32:return "PASSING",0
+    # Fill the hull of the rim with directional projection bounds.
+    Y,X=np.ogrid[:r.shape[0],:r.shape[1]]
+    inside=np.ones_like(rim)
+    for u,v in ((1,0),(0,1),(1,1),(1,-1),(2,1),(2,-1),(1,2),(1,-2)):
+        p=u*xx+v*yy
+        q=u*X+v*Y
+        inside&=(q>=p.min()+1)&(q<=p.max()-1)
+    pale=(r>228)&(g>220)&(b>170)
+    boost=40 if pale.sum()>yellow.sum() else 0
+    dark=inside&~rim&(r<152+boost)&(g<162+boost)&(b<170+boost)&(r-g<25)&(r-b<32)
+    # Reject sparse specks or thin rail lines.
+    m=np.pad(dark.astype(np.int32),2).cumsum(0).cumsum(1)
+    dense=(m[4:,4:]-m[:-4,4:]-m[4:,:-4]+m[:-4,:-4])>=13
+    score=float(dense.sum()/max(1,inside.sum()))
+    if dense.sum()>=25 and score>=.085:return "LOADED",round(score,3)
+    return "EMPTY",round(score,3)
+
+
 def watch_camera(config, store, stop, previews, preview_lock, events):
     levels = config["levels"]
-    gates = {level: PassClassifier() for level in LEVELS}
+    gates = {level: Gate() for level in LEVELS}
     dump_gate = DumpGate()
     revision = None
     while not stop.is_set():
@@ -444,19 +521,25 @@ def watch_camera(config, store, stop, previews, preview_lock, events):
                 preview = frame.copy()
                 for level in LEVELS:
                     spec = levels[level]
-                    present = marker_area(frame, spec) >= spec["min_area"]
-                    state = classify_bed(frame, spec.get("bed")) if present else "UNKNOWN"
-                    live[level] = state if present else "NO TRUCK"
-                    accepted = gates[level].update(present, state, now)
-                    if accepted:
-                        store.classify(level, accepted)
-                        if accepted == "LOADED":
-                            store.count_lap(level)
+                    gate = gates[level]
+                    if not spec.get("roi") or spec.get("size") != [frame.shape[1], frame.shape[0]]:
+                        live[level] = "SETUP REQUIRED"
+                        gate.reset()
+                        continue
+                    observation, _ = classify(finish_roi(frame, spec))
+                    if gate.update(observation, now):
+                        store.count_lap(level)
+                    state = gate.display(now)
+                    live[level] = state
+                    if previews.get("live", {}).get(level) != state:
+                        store.classify(level, state)
                     x, y, w, h = spec["roi"]
                     color = (40, 210, 40) if state == "LOADED" else (0, 180, 255)
                     cv2.rectangle(preview, (x, y), (x+w, y+h), color, 2)
-                    label = f"L{level} {state if present else '-'} | {store.snapshot()[level]}"
-                    cv2.putText(preview, label, (x, max(18, y-6)), cv2.FONT_HERSHEY_SIMPLEX, .55, color, 2)
+                    label = {"LOADED": "Load truck", "EMPTY": "Empty truck"}.get(state, "")
+                    if label:
+                        cv2.putText(preview, f"L{level} {label}", (x, max(18, y-6)),
+                                    cv2.FONT_HERSHEY_SIMPLEX, .55, color, 2)
                 if dump.get("enabled") and dump.get("marker") and dump.get("bed"):
                     marker = dump["marker"]
                     present = marker_area(frame, marker) >= marker["min_area"]
@@ -640,6 +723,22 @@ def start_feed_server(previews, lock, store, config, config_path):
         return result
 
     def save_zones(data):
+        if not isinstance(data, dict):
+            raise ValueError("Expected zone settings.")
+        if "level" in data:
+            level = data["level"]
+            if level not in LEVELS or not isinstance(data.get("zone"), dict):
+                raise ValueError("Select a level and draw its rectangle.")
+            box = validate_zone(data["zone"])
+            with lock:
+                raw = previews.get("raw")
+                if not raw or time.monotonic()-raw[0] > 3 or list(raw[1].shape[1::-1]) != box["size"]:
+                    raise ValueError("Camera unavailable or resolution changed. Reload the editor.")
+            updated = json.loads(json.dumps(config))
+            updated["levels"][level].update(box)
+            persist_zones(updated)
+            return {"saved": True, "level": level, "roi": box["roi"]}
+
         zone = data.get("zone")
         if zone not in (*LEVELS, "dump") or not all(k in captures for k in ("empty", "loaded")):
             raise ValueError("Capture empty and loaded images first.")
@@ -679,6 +778,11 @@ def start_feed_server(previews, lock, store, config, config_path):
             spec = updated["levels"][zone]
             spec.update(marker)
             spec.update(roi=cross, cab_roi=cab, bed=bed)
+        persist_zones(updated)
+        captures.clear()
+        return {"distance": distance}
+
+    def persist_zones(updated):
         backup = config_path.with_suffix(config_path.suffix + ".before-zone-editor")
         if not backup.exists():
             shutil.copy2(config_path, backup)
@@ -696,8 +800,6 @@ def start_feed_server(previews, lock, store, config, config_path):
             temp.unlink(missing_ok=True)
         updated["_revision"] = config.get("_revision", 0) + 1
         config.update(updated)
-        captures.clear()
-        return {"distance": distance}
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_args):
@@ -770,7 +872,7 @@ async function refresh(){
       const tr=document.createElement('tr');
       const td1=document.createElement('td');td1.textContent='Level '+k;
       const td2=document.createElement('td');td2.className='laps';td2.textContent=v;
-      const td3=document.createElement('td');const sp=document.createElement('span');sp.className='state-tag';sp.textContent=(s.live&&s.live[k])||'Waiting';td3.appendChild(sp);
+      const td3=document.createElement('td');const sp=document.createElement('span');sp.className='state-tag';sp.textContent=({LOADED:'Load truck',EMPTY:'Empty truck','SETUP REQUIRED':'Adjust zone'})[s.live?.[k]]||'';td3.appendChild(sp);
       tr.append(td1,td2,td3);tbody.appendChild(tr);
     }
   }catch{$('conn').textContent='● Detector Offline';$('conn').className='pill off';}
@@ -799,13 +901,16 @@ setInterval(refresh,600);refresh();
                 self.reply(200 if ok else 500, jpeg.tobytes() if ok else {"error": "Encoding failed"}, "image/jpeg" if ok else "application/json")
             elif url.path in ("/calibrate", "/zones", "/capture"):
                 if url.path == "/calibrate":
-                    self.reply(200, EDITOR.encode(), "text/html; charset=utf-8")
+                    self.reply(200, (EDITOR if url.query=="legacy=1" else ZONE_EDITOR).encode(), "text/html; charset=utf-8")
                 elif url.path == "/zones":
                     with edit_lock:
-                        self.reply(200, zone_boxes())
+                        boxes = zone_boxes()
+                        boxes["zones"] = {k: {key: config["levels"][k].get(key) for key in ("roi", "size")}
+                                          for k in LEVELS if config["levels"][k].get("roi")}
+                        self.reply(200, boxes)
                 else:
                     kind = parse_qs(url.query).get("kind", [""])[0]
-                    if kind not in ("empty", "loaded"):
+                    if kind not in ("empty", "loaded", "live"):
                         self.reply(400, {"error": "Invalid capture type"})
                         return
                     with lock:
@@ -814,13 +919,14 @@ setInterval(refresh,600);refresh();
                     if frame is None:
                         self.reply(503, {"error": "Camera unavailable"})
                         return
-                    with edit_lock:
-                        if kind == "empty":
-                            captures.clear()
-                        elif "empty" not in captures:
-                            self.reply(400, {"error": "Capture empty first"})
-                            return
-                        captures[kind] = frame
+                    if kind != "live":
+                        with edit_lock:
+                            if kind == "empty":
+                                captures.clear()
+                            elif "empty" not in captures:
+                                self.reply(400, {"error": "Capture empty first"})
+                                return
+                            captures[kind] = frame
                     ok, jpeg = cv2.imencode(".jpg", frame)
                     self.reply(200 if ok else 500, jpeg.tobytes() if ok else {"error": "Encoding failed"}, "image/jpeg" if ok else "application/json")
             else:
@@ -873,8 +979,7 @@ def main():
         calibrate(config, args.config)
         return
     for level in LEVELS:
-        if "roi" not in config["levels"][level]:
-            parser.error(f"Level {level} needs --calibrate first.")
+        config.setdefault("levels", {}).setdefault(level, {})
     token = os.getenv("MINEOPS_DEVICE_TOKEN")
     if not token:
         parser.error("Set MINEOPS_DEVICE_TOKEN to the existing MineOps device token.")
@@ -908,7 +1013,7 @@ def main():
             totals = store.snapshot()
             states = store.state_snapshot()
             if now >= next_upload and (totals != last_upload or states != last_states):
-                next_upload = now + 1
+                next_upload = now + .25
                 try:
                     store.merge(upload(config, token, totals, states))
                     last_upload = totals
