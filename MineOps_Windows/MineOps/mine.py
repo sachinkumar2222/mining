@@ -520,39 +520,34 @@ def _live_telemetry():
     return current_app.extensions["live_telemetry"]
 
 
-def _is_heap_height_sample(reading):
-    sid = reading.get("sensor_id", "").upper()
-    values = reading.get("values", {})
-    identified = any(tag in sid for tag in ("HEAP_HEIGHT", "ULTRASONIC", "STOCKPILE_HEIGHT"))
-    has_height = any(k in values for k in ("height_cm", "distance_cm", "height_valid", "raw_mm"))
-    return identified or (has_height and (reading.get("equipment") == "heap" or "STOCKPILE" in sid))
-
-
-def _sample_is_fresh(reading, now=None):
-    if not reading:
-        return False
-    now = now or datetime.now(IST)
-    stamps = [reading.get("timestamp") or reading.get("received_at")]
-    if reading.get("received_at"):
-        stamps.append(reading["received_at"])
-    return all((stamp := _parse_datetime(value)) is not None and
-               -5 <= (now - stamp).total_seconds() <= 10 for value in stamps)
-
-
-def _heap_height_sample(readings):
-    candidates = [r for r in readings if _is_heap_height_sample(r)]
-    if not candidates:
-        return None
-    # A recent fault or invalid height must supersede an older valid sample.
-    # Prefer the canonical sensor on ties; use the same source on every page.
-    def key(r):
-        stamp = _parse_datetime(r.get("received_at") or r.get("timestamp"))
-        return (stamp.timestamp() if stamp else 0, r.get("sensor_id") == "HEAP_HEIGHT_01")
-    return max(candidates, key=key)
-
-
 def _latest_heap_height_reading():
-    return _heap_height_sample(_live_telemetry().latest_readings())
+    readings = _live_telemetry().latest_readings()
+    if not readings:
+        return None
+
+    def is_number(value):
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+    def newest(samples):
+        return max(samples, key=lambda item: item.get("timestamp", "")) if samples else None
+
+    # Overview retains one latest sample per sensor. Prefer a numeric height
+    # from those same samples, regardless of the device's sensor ID spelling.
+    heights = [item for item in readings
+               if is_number(item.get("values", {}).get("height_cm"))]
+    if heights:
+        identified = [item for item in heights
+                      if any(tag in item.get("sensor_id", "").upper()
+                             for tag in ("HEAP", "ULTRASONIC", "STOCKPILE"))]
+        return newest(identified or heights)
+
+    # ToF firmware can report distance before a calibrated heap height is available.
+    distances = [item for item in readings
+                 if is_number(item.get("values", {}).get("distance_cm"))]
+    identified = [item for item in distances
+                  if any(tag in item.get("sensor_id", "").upper()
+                         for tag in ("HEAP", "ULTRASONIC", "STOCKPILE"))]
+    return newest(identified or distances)
 
 
 def heap_level(v, limits):
@@ -589,15 +584,14 @@ def _reading_payload(reading):
     age = datetime.now(IST) - last if last else None
     state = "ONLINE" if age is not None and timedelta(seconds=-5) <= age <= timedelta(seconds=10) else "STALE"
     values, units = reading["values"], reading["units"]
-    if _is_heap_height_sample(reading):
-        state = "ONLINE" if _sample_is_fresh(reading) else "STALE"
+    if any(tag in reading["sensor_id"].upper() for tag in ("HEAP_HEIGHT", "ULTRASONIC", "STOCKPILE")):
         pct = heap_level(values, control_settings_payload()) if state == "ONLINE" else None
         values = dict(values, heap_percent=pct, heap_warning=heap_notice(pct))
         units = dict(units or {}, heap_percent="%")
     return {
         "sensor_id": reading["sensor_id"], "device_id": reading["device_id"],
         "equipment": reading["equipment"], "timestamp": reading["timestamp"],
-        "received_at": reading.get("received_at"), "values": values, "units": units,
+        "values": values, "units": units,
         "quality": reading["quality"], "communication_state": state,
     }
 
@@ -610,90 +604,52 @@ def _parse_datetime(value):
         return None
 
 
-# Starter target for a demonstration system: one hour at 100 RPM.
-# A saved positive operator target always overrides it. Old zero targets are
-# treated as unset, since division by zero previously disabled the KPI.
-PRODUCTION_DEFAULTS = {"extractor_rpm_at_100_pwm": 100.0, "extractor_target_rotations": 6000.0,
-                       "heap_max_cm": 30.0, "heap_target_percent": 60.0}
+PRODUCTION_DEFAULTS = {"extractor_rpm_at_100_pwm": 100.0, "extractor_target_rotations": 0.0,
+                       "heap_max_cm": 9.0, "heap_target_percent": 60.0}
 
 
 def production_config():
-    import math
     row = db.session.get(Setting, "production_signal_config")
-    try:
-        stored = json.loads(row.value) if row else {}
-    except (TypeError, ValueError):
-        stored = {}
-    cfg = dict(PRODUCTION_DEFAULTS)
-    if isinstance(stored, dict):
-        bounds = {"extractor_rpm_at_100_pwm": (0.1, 100000),
-                  "extractor_target_rotations": (1, 1000000000),
-                  "heap_target_percent": (1, 100)}
-        for k, (lo, hi) in bounds.items():
-            v = stored.get(k)
-            if type(v) in (int, float) and math.isfinite(v) and lo <= v <= hi:
-                cfg[k] = v
+    stored = json.loads(row.value) if row else {}
+    cfg = PRODUCTION_DEFAULTS | {k: v for k, v in stored.items() if k in PRODUCTION_DEFAULTS}
     cfg["heap_max_cm"] = control_settings_payload()["heap_max_height_cm"]
     return cfg
 
 
-def _extractor_sample(readings):
-    for r in readings:
-        if r.get("sensor_id") == "MOTOR_02":
-            return r
-    candidates = [r for r in readings if r.get("equipment") == "stacker" and
-                  any(k in r.get("values", {}) for k in ("commanded_on", "pwm_percent", "rpm"))]
-    return max(candidates, key=lambda r: r.get("received_at", r.get("timestamp", ""))) if candidates else None
-
-
-def _extractor_rpm(values, cfg):
-    if values.get("sensor_fault"):
-        return None, None
-    if values.get("commanded_on") is False:
-        return 0.0, "PWM estimate"
-    pwm = values.get("pwm_percent")
-    if type(pwm) in (int, float) and 0 <= pwm <= 100:
-        return cfg["extractor_rpm_at_100_pwm"] * pwm / 100.0, "PWM estimate"
-    measured = values.get("rpm")
-    if type(measured) in (int, float) and 0 <= measured <= 100000:
-        return float(measured), "measured"
-    return None, None
-
-
 def record_production_signals(readings, received_at):
-    motor = _extractor_sample(readings)
-    height = _heap_height_sample(readings)
-    if motor is None and height is None:
-        return
+    values = {r["sensor_id"]: r["values"] for r in readings}
+    motor = values.get("MOTOR_02", {})
+    height = values.get("HEAP_HEIGHT_01", {})
     cfg = production_config()
-    now = _parse_datetime(received_at)
-    if now is None:
-        return
-    date = now.astimezone(IST).date().isoformat()
+    rpm, source = None, None
+    measured = motor.get("rpm")
+    pwm = motor.get("pwm_percent")
+    if motor.get("sensor_fault"):
+        pass
+    elif motor.get("commanded_on") is False:
+        rpm, source = 0.0, "PWM estimate"
+    elif motor.get("commanded_on") is True and type(pwm) in (int, float) and 0 <= pwm <= 100:
+        rpm, source = cfg["extractor_rpm_at_100_pwm"] * pwm / 100.0, "PWM estimate"
+    elif type(measured) in (int, float) and 0 <= measured <= 100000:
+        rpm, source = float(measured), "measured"
+    date = received_at[:10]
     row = db.session.get(ProductionSignalDay, date)
     if not row:
         row = ProductionSignalDay(production_date=date, rotations=0, heap_alert=False)
         db.session.add(row)
-    # Do not erase the other channel or break the RPM integration on partial
-    # telemetry packets. Never integrate across a fault, long network gap.
-    if motor is not None:
-        rpm, source = _extractor_rpm(motor.get("values", {}), cfg)
-        previous = _parse_datetime(row.last_at)
-        if previous and row.last_rpm is not None and rpm is not None:
-            dt = (now - previous).total_seconds()
-            if 0 < dt <= 3:
-                row.rotations = (row.rotations or 0) + row.last_rpm * dt / 60
-        row.last_at, row.last_rpm = received_at, rpm
-        # Keep evidence that rotations were measured/estimated earlier today.
-        if source is not None:
-            row.rpm_source = source
-    if height is not None:
-        pct = heap_level(height.get("values", {}), control_settings_payload())
-        message = heap_notice(pct)
-        if message and message != heap_notice(row.heap_percent):
-            db.session.add(Event(category="HEAP", message=message, timestamp=received_at))
-        row.heap_percent = pct
-        row.heap_alert = bool(message)
+    previous = _parse_datetime(row.last_at)
+    now = _parse_datetime(received_at)
+    if previous and row.last_rpm is not None:
+        dt = (now - previous).total_seconds()
+        if 0 < dt <= 3:
+            row.rotations += row.last_rpm * dt / 60
+    row.last_at, row.last_rpm, row.rpm_source = received_at, rpm, source
+    pct = heap_level(height, control_settings_payload())
+    message = heap_notice(pct)
+    if message and message != heap_notice(row.heap_percent):
+        db.session.add(Event(category="HEAP", message=message, timestamp=received_at))
+    row.heap_percent = pct
+    row.heap_alert = bool(message)
 
 
 def _production_summary(production_date=None):
@@ -704,48 +660,22 @@ def _production_summary(production_date=None):
     target_tonnes = target.tonnes if target else 1000.0
     signal = db.session.get(ProductionSignalDay, date)
     cfg = production_config()
-    is_today = date == today_ist()
-    rpm, rpm_source = None, None
-    heap_pct = None
-    heap_status = "No valid heap reading"
-    if is_today:
-        # Use the same live telemetry as the overview and stockpile, not the
-        # asynchronously written production row (which can lag or be incomplete).
-        readings = _live_telemetry().latest_readings()
-        heap = _heap_height_sample(readings)
-        if _sample_is_fresh(heap):
-            heap_pct = heap_level(heap.get("values", {}), control_settings_payload())
-            heap_status = "Live" if heap_pct is not None else "Heap sensor invalid"
-        elif heap:
-            heap_status = "Heap telemetry stale"
-        motor = _extractor_sample(readings)
-        if _sample_is_fresh(motor):
-            rpm, rpm_source = _extractor_rpm(motor.get("values", {}), cfg)
-    elif signal:
-        heap_pct = signal.heap_percent
-        heap_status = "Recorded reading" if heap_pct is not None else heap_status
-        rpm_source = signal.rpm_source
-
-    rotations = (round(signal.rotations or 0, 2)
-                 if signal and (signal.rpm_source or (signal.rotations or 0) > 0) else None)
-    def percentage(value, goal):
-        return max(0.0, min(100.0, value / goal * 100)) if value is not None and goal > 0 else None
-    lap_pct = percentage(actual, target_tonnes)
-    rotation_pct = percentage(rotations, cfg["extractor_target_rotations"])
-    heap_score = percentage(heap_pct, cfg["heap_target_percent"])
-    scores = {"Laps": lap_pct, "Extractor": rotation_pct, "Heap": heap_score}
-    valid = [v for v in scores.values() if v is not None]
-    performance = round(sum(valid) / len(valid), 1) if valid else None
-    scope = "complete" if len(valid) == 3 else "partial" if valid else "unavailable"
-    return {"signals": {"extractor_rotations": rotations, "rpm": rpm,
-                         "rpm_source": rpm_source, "extractor_target_rotations": cfg["extractor_target_rotations"],
-                         "extractor_status": "Live RPM" if rpm is not None else
-                                             ("Recorded rotations" if rotations is not None else "Waiting for extractor telemetry"),
-                         "heap_percent": heap_pct, "heap_status": heap_status,
-                         "lap_score": lap_pct, "extractor_score": rotation_pct, "heap_score": heap_score,
-                         "performance_percent": performance, "performance_scope": scope,
-                         "components_available": len(valid),
-                         "missing_signals": [k for k,v in scores.items() if v is None]},
+    fresh = (signal and _parse_datetime(signal.last_at) and
+             0 <= (datetime.now(IST) - _parse_datetime(signal.last_at)).total_seconds() <= 10)
+    heap_pct = signal.heap_percent if signal and (date != today_ist() or fresh) else None
+    rotations = round(signal.rotations, 2) if signal and signal.rpm_source else None
+    lap_pct = min(100, actual / target_tonnes * 100) if target_tonnes else None
+    rotation_pct = (min(100, rotations / cfg["extractor_target_rotations"] * 100)
+                    if rotations is not None and cfg["extractor_target_rotations"] > 0 else None)
+    heap_score = (min(100, heap_pct / cfg["heap_target_percent"] * 100)
+                  if heap_pct is not None else None)
+    scores = [lap_pct, rotation_pct, heap_score]
+    performance = round(sum(scores) / 3, 1) if all(v is not None for v in scores) else None
+    return {"signals": {"extractor_rotations": rotations, "rpm": signal.last_rpm if signal and fresh else None,
+                         "rpm_source": signal.rpm_source if signal else None,
+                         "heap_percent": heap_pct, "lap_score": lap_pct,
+                         "extractor_score": rotation_pct, "heap_score": heap_score,
+                         "performance_percent": performance},
             "production_date": date, "actual_tonnes": actual, "target_tonnes": target_tonnes,
             "lap_count": daily.laps if daily else 0,
             "tonnes_per_lap": current_app.config["TONNES_PER_LAP"],
@@ -1480,7 +1410,7 @@ def get_production_config():
 @require_scope("user")
 def put_production_config():
     data = request.get_json(silent=True)
-    bounds = {"extractor_rpm_at_100_pwm": (0.1, 100000), "extractor_target_rotations": (1, 1000000000),
+    bounds = {"extractor_rpm_at_100_pwm": (0, 100000), "extractor_target_rotations": (0, 1000000000),
               "heap_max_cm": (0.1, 10000), "heap_target_percent": (1, 100)}
     if not isinstance(data, dict) or set(data) != set(bounds):
         return error("Provide all production settings.", 400)
@@ -2907,11 +2837,9 @@ function animateHeap(target, maximum){
   heapAnimation=requestAnimationFrame(frame);
 }
 function heapSample(items){
-  const candidates=(items||[]).filter(s=>Object.hasOwn(s.values||{},"heap_percent"));
-  return candidates.sort((a,b)=>Date.parse(b.received_at||b.timestamp)-Date.parse(a.received_at||a.timestamp) ||
-    Number(b.sensor_id==="HEAP_HEIGHT_01")-Number(a.sensor_id==="HEAP_HEIGHT_01"))[0];
+  return (items||[]).find(s=>s.sensor_id==="HEAP_HEIGHT_01") ||
+    (items||[]).find(s=>s.values?.heap_percent!=null);
 }
-
 function heapWarning(items){
   const message=heapSample(items)?.values?.heap_warning;
   return message ? '<div role="alert" style="padding:12px;background:#fee2e2;color:#991b1b;border-radius:10px;margin:12px 0;font-weight:700">'+esc(message)+'</div>' : "";
@@ -3064,7 +2992,7 @@ function layout(name){
       card("Drive status",'<div id="content"></div>')+'</div>';
   }
   if(name==="production")return heading(tabs[name],"Production from loaded laps, extractor rotations and heap height")+
-    '<div id="content"></div><div class="space">'+card("Performance settings",'<form id="production-signals" class="controls"><label>Extractor RPM at 100% PWM<input name="extractor_rpm_at_100_pwm" type="number" step="any" min="0.1" required></label><label>Daily target rotations<input name="extractor_target_rotations" type="number" step="any" min="1" required></label><label>Maximum heap (cm)<input name="heap_max_cm" type="number" step="any" min="0.1" required></label><label>Heap target (%)<input name="heap_target_percent" type="number" step="any" min="1" max="100" required></label><button class="btn primary">Save settings</button></form>')+'</div>'+
+    '<div id="content"></div><div class="space">'+card("Performance settings",'<form id="production-signals" class="controls"><label>Extractor RPM at 100% PWM<input name="extractor_rpm_at_100_pwm" type="number" step="any" min="0" required></label><label>Daily target rotations<input name="extractor_target_rotations" type="number" step="any" min="0" required></label><label>Maximum heap (cm)<input name="heap_max_cm" type="number" step="any" min="0.1" required></label><label>Heap target (%)<input name="heap_target_percent" type="number" step="any" min="1" max="100" required></label><button class="btn primary">Save settings</button></form>')+'</div>'+
     '<div class="space">'+card("Daily production target",'<form id="target" class="controls"><label>Date<input name="date" type="date" required></label><label>Target (t)<input name="tonnes" type="number" step="any" min="1" max="1000000" required></label><button class="btn primary">Save target</button></form>')+'</div>'+
     '<div class="space">'+card("Sensor history",'<form id="history" class="controls"><label>Sensor<input name="sensor" list="sensor-ids" placeholder="Choose a sensor" required pattern="[A-Z0-9_\-]{1,100}"><datalist id="sensor-ids"></datalist></label><label>Range<select name="hours"><option value="1">1 hour</option><option value="6">6 hours</option><option value="24">24 hours</option></select></label><button class="btn primary">Load history</button></form><div id="chart"></div>')+'</div>';
   if(name==="operations")return heading(tabs[name],"Workfront availability and operational interruptions")+
@@ -3072,24 +3000,14 @@ function layout(name){
   return heading(tabs[name],{overview:"Production, equipment health and recent activity",trucks:"Truck lap totals and haulage records",settings:"Application and telemetry connection status"}[name])+'<div id="content"></div>';
 }
 function signalCards(p){
-  const s=p.signals||{}, show=v=>Number.isFinite(v)?num(v):"—";
-  const percent=v=>Number.isFinite(v)?num(v)+"%":"—";
-  const scope=s.performance_scope||(s.performance_percent==null?"unavailable":"complete");
-  const count=s.components_available??(scope==="complete"?3:0);
-  const missing=(s.missing_signals||[]).join(", ");
-  const scoreNote=scope==="complete"?"All 3 components · equal weights":
-    scope==="partial"?"Provisional · "+count+"/3 components"+(missing?" · awaiting "+missing:""):
-    "Awaiting production data";
+  const s=p.signals||{}, show=v=>typeof v==="number"?num(v):"—";
   return '<div class="section-title">Production performance</div><div class="overview">'+
-    card("Combined score",'<div class="big">'+show(s.performance_percent)+(Number.isFinite(s.performance_percent)?'<small>%</small>':'')+'</div>'+
-      note(scoreNote)+note("Laps "+percent(s.lap_score)+" · Extractor "+percent(s.extractor_score)+" · Heap "+percent(s.heap_score)))+
-    card("Extractor rotations",'<div class="big">'+show(s.extractor_rotations)+'</div>'+
-      note("Target "+show(s.extractor_target_rotations)+" rotations · "+(Number.isFinite(s.rpm)?num(s.rpm)+" RPM · "+(s.rpm_source||""):(s.extractor_status||"Waiting for PWM telemetry"))))+
-    card("Heap level",'<div class="big">'+show(s.heap_percent)+(Number.isFinite(s.heap_percent)?'<small>%</small>':'')+'</div>'+
-      note(s.heap_status||"Relative to the configured minimum and maximum"))+
-    '</div>';
+    card("Combined score",'<div class="big">'+show(s.performance_percent)+'<small>%</small></div>'+
+      note("Laps "+show(s.lap_score)+"% · Extractor "+show(s.extractor_score)+"% · Heap "+show(s.heap_score)+"%"))+
+    card("Extractor rotations",'<div class="big">'+show(s.extractor_rotations)+'</div>'+note((typeof s.rpm==="number"?num(s.rpm)+" RPM · ":"")+(s.rpm_source||"Waiting for PWM telemetry")))+
+    card("Heap level",'<div class="big">'+show(s.heap_percent)+'<small>%</small></div>'+note("Relative to the configured minimum and maximum"))+
+    '</div>'+((s.performance_percent==null)?note("Set extractor targets and calibrate the heap to calculate the combined score."):"");
 }
-
 function productionCards(p){
   const percent=p.achievement_percent;
   return signalCards(p)+'<div class="overview"><article class="w card ov"><div class="ov-head">Target achieved</div><div class="health-body"><div class="metric-ring" style="--fill:'+cap(percent)+'%"><b>'+num(percent)+'%</b></div>'+note(p.production_date)+'</div></article><article class="w card ov"><div class="ov-head">Estimated production</div><div class="big">'+num(p.actual_tonnes)+'<small>t</small></div>'+note(num(p.lap_count)+' laps · '+num(p.tonnes_per_lap)+' t per new lap')+'<div class="meter"><i style="width:'+cap(percent)+'%"></i></div></article><article class="w card ov"><div class="ov-head">Daily target</div><div class="big">'+num(p.target_tonnes)+'<small>t</small></div></article></div>';
