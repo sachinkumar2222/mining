@@ -1611,15 +1611,19 @@ section{flex:1;padding:10px 12px;overflow:hidden;display:flex;flex-direction:col
 .height-only .num{font-size:36px;font-weight:800;line-height:1;color:#ffffff;font-variant-numeric:tabular-nums;text-shadow:0 1px 4px rgba(0,0,0,.95),0 0 6px rgba(0,0,0,.7)}
 .height-only .unit{font-size:16px;font-weight:700;color:rgba(255,255,255,.88);text-shadow:0 1px 3px rgba(0,0,0,.85)}
 .table-wrap{display:none}
-main.control-widget{width:210px;height:50px;border-radius:14px;background:rgba(15,23,42,.42);backdrop-filter:blur(12px) saturate(160%);-webkit-backdrop-filter:blur(12px) saturate(160%);border:1px solid rgba(255,255,255,.22);box-shadow:0 4px 16px rgba(0,0,0,.35)}
+main.control-widget{width:224px;height:86px;border-radius:14px;background:rgba(15,23,42,.46);backdrop-filter:blur(12px) saturate(160%);-webkit-backdrop-filter:blur(12px) saturate(160%);border:1px solid rgba(255,255,255,.22);box-shadow:0 4px 16px rgba(0,0,0,.35)}
 main.control-widget header{display:none}
-main.control-widget section{height:100%;padding:5px;display:flex;flex-direction:row;align-items:center}
-main.control-widget .actions{width:100%;height:100%;gap:5px;margin:0;align-items:stretch}
+main.control-widget section{height:100%;padding:6px;display:flex;flex-direction:column;justify-content:space-between;gap:6px}
+main.control-widget .actions{width:100%;flex:1;gap:5px;margin:0;align-items:stretch}
 main.control-widget .actions button{flex:1;height:100%;padding:0 8px;border-radius:10px;font-size:13px;font-weight:800;letter-spacing:.06em;color:#ffffff;background:rgba(15,23,42,.55);border:1px solid rgba(255,255,255,.12);box-shadow:none;text-shadow:0 1px 2px rgba(0,0,0,.75);transition:background .15s ease,border-color .15s ease,transform .1s ease}
 main.control-widget .actions button.on.active{background:#22c55e;border-color:rgba(255,255,255,.28);box-shadow:0 2px 10px rgba(34,197,94,.35)}
 main.control-widget .actions button.off.active{background:#ef4444;border-color:rgba(255,255,255,.28);box-shadow:0 2px 10px rgba(239,68,68,.35)}
 main.control-widget .actions button:hover:not(:disabled){border-color:rgba(255,255,255,.32);filter:brightness(1.08)}
 main.control-widget .actions button:active:not(:disabled){transform:scale(.96)}
+main.control-widget .pwm-row{display:flex;align-items:center;gap:6px;height:28px;padding:0 6px;border-radius:9px;background:rgba(15,23,42,.55);border:1px solid rgba(255,255,255,.14)}
+main.control-widget .pwm-lbl{font-size:10px;font-weight:800;letter-spacing:.05em;color:#e0f2fe;white-space:nowrap}
+main.control-widget .pwm-range{flex:1;min-width:0;height:4px;accent-color:#38bdf8;cursor:pointer;margin:0}
+main.control-widget .pwm-val{font-size:11px;font-weight:800;color:#ffffff;min-width:34px;text-align:right;font-variant-numeric:tabular-nums}
 main.height-widget{width:230px;height:112px;border-radius:18px;background:rgba(194,65,12,.30);border:1px solid rgba(251,146,60,.45);box-shadow:0 10px 30px -5px rgba(0,0,0,.35),inset 0 0 20px rgba(249,115,22,.2)}
 main.height-widget header{height:38px;padding:7px 14px;border-bottom:1px solid rgba(255,255,255,.15)}
 main.height-widget h1{font-size:18px;color:#fdba74}
@@ -1658,7 +1662,16 @@ function compact(widget,d){
   }
   return {metrics:metrics.slice(0,4),detail};
 }
+let pwmDragging=false;
+async function sendPwm(pwm){
+  try{
+    const response=await fetch("/api/embed/widget-pwm/"+encodeURIComponent(widget)+"?key="+encodeURIComponent(key),{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({pwm})});
+    if(!response.ok)throw new Error("PWM update failed");
+    setTimeout(refresh,500);
+  }catch(_err){}
+}
 async function refresh(){
+  if(pwmDragging)return;
   try{
     const response=await fetch("/api/embed/widget-data/"+encodeURIComponent(widget)+"?key="+encodeURIComponent(key),{cache:"no-store"});
     const data=await response.json();if(!response.ok)throw new Error(data.error||"Widget link unavailable");
@@ -1677,6 +1690,18 @@ async function refresh(){
       const choices=[["start","ON",isOn],["stop","OFF",isOff]];
       for(const [action,label,active] of choices){const cls=(action==="stop"?"off":"on")+(active?" active":"");const button=node("button",cls,label);button.type="button";button.onclick=()=>{for(const b of actions.querySelectorAll("button"))b.classList.remove("active");button.classList.add("active");sendCommand(action,button);};actions.appendChild(button);}
       content.appendChild(actions);
+      const pwmVal=Number(data.data?.pwm_percent??20);
+      const pwmRow=node("div","pwm-row","");
+      const pwmLbl=node("span","pwm-lbl","PWM");
+      const slider=document.createElement("input");
+      slider.type="range";slider.min="1";slider.max="100";slider.value=String(pwmVal);slider.className="pwm-range";
+      const valText=node("span","pwm-val",pwmVal+"%");
+      slider.onpointerdown=()=>{pwmDragging=true;};
+      slider.oninput=()=>{valText.textContent=slider.value+"%";};
+      slider.onchange=()=>{pwmDragging=false;valText.textContent=slider.value+"%";sendPwm(Number(slider.value));};
+      slider.onpointerup=()=>{pwmDragging=false;};
+      pwmRow.append(pwmLbl,slider,valText);
+      content.appendChild(pwmRow);
       status.textContent="";
       if(window.parent!==window)window.parent.postMessage({type:"mineops-widget",widget,status:"connected",count:0},"*");
       return;
@@ -1752,6 +1777,7 @@ def embedded_readonly_widget_data(widget):
                     "completed_trips": TruckTrip.query.filter_by(status="COMPLETED").count(),
                     "lap_totals": truck_lap_totals(),
                     "recent_trips": [_trip_payload(row) for row in trips],
+                    "pwm_percent": control_settings_payload()["truck_pwm"],
                     "logistics_motor": {
                         "sensors": [_reading_payload(item) for item in _live_telemetry().latest_readings("conveyor")],
                         "pending_commands": [_command_payload(item) for item in Command.query.filter_by(
@@ -1769,6 +1795,9 @@ def embedded_readonly_widget_data(widget):
                          "coal-extraction": "stacker"}[widget]
             readings = _live_telemetry().latest_readings(equipment)
             data = {"equipment": equipment,
+                    "pwm_percent": control_settings_payload()[
+                        "conveyor_pwm" if equipment == "stone" else "extractor_pwm"
+                    ],
                     "sensors": [_reading_payload(item) for item in readings],
                     "pending_commands": [_command_payload(item) for item in Command.query.filter_by(
                         equipment=equipment, status="PENDING").all()]}
@@ -1799,6 +1828,32 @@ def embedded_widget_command(widget):
         return error("Unsupported action for this widget", 400)
     _record_dashboard_activity()
     return _queue_command(equipment)
+
+
+@api.post("/embed/widget-pwm/<widget>")
+def embedded_widget_pwm(widget):
+    if not _valid_event_embed_key(request.args.get("key", "")):
+        return error("Widget control link is invalid or revoked", 404)
+    pwm_keys = {
+        "truck-logistics": "truck_pwm", "truck-stopping": "truck_pwm",
+        "coal-conveyor": "conveyor_pwm",
+        "coal-extractor": "extractor_pwm", "coal-extraction": "extractor_pwm",
+    }
+    pwm_key = pwm_keys.get(widget)
+    if not pwm_key:
+        return error("This widget has no PWM control", 400)
+    data = request.get_json(silent=True)
+    pwm = data.get("pwm") if isinstance(data, dict) else None
+    if isinstance(pwm, bool) or not isinstance(pwm, int) or not 1 <= pwm <= 100:
+        return error("pwm must be an integer from 1 to 100", 400)
+    row = db.session.get(Setting, pwm_key)
+    if row:
+        row.value = str(pwm)
+    else:
+        db.session.add(Setting(key=pwm_key, value=str(pwm)))
+    db.session.commit()
+    _record_dashboard_activity()
+    return jsonify(widget=widget, pwm_key=pwm_key, pwm_percent=pwm)
 
 
 @api.get("/embed/widget-command-status/<command_id>")
