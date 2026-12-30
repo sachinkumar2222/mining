@@ -1669,7 +1669,9 @@ async function refresh(){
       const actions=node("div","actions","");
       const sensors=data.data?.sensors||data.data?.logistics_motor?.sensors||[];
       const pending=data.data?.pending_commands||data.data?.logistics_motor?.pending_commands||[];
-      const rawState=(pending[0]?.action||sensors[0]?.values?.state||sensors[0]?.values?.motor_state||"").toString().toLowerCase();
+      const motor=sensors.find(s=>String(s?.sensor_id||"").startsWith("MOTOR_"))||sensors[0];
+      const commandedOn=motor?.values?.commanded_on;
+      const rawState=(pending[0]?.action||(typeof commandedOn==="boolean"?commandedOn:motor?.values?.state??motor?.values?.motor_state??"")).toString().toLowerCase();
       const isOn=["start","on","running","active","1","true"].includes(rawState);
       const isOff=!isOn;
       const choices=[["start","ON",isOn],["stop","OFF",isOff]];
