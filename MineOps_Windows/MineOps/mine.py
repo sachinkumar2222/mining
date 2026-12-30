@@ -100,6 +100,13 @@ def create_app(test_config=None, *, data_dir=None):
             if boost and boost.value == "10":
                 boost.value = "1"
             db.session.add(Setting(key="production_update_v1", value="1"))
+        if not db.session.get(Setting, "stockpile_range_8_30_v1"):
+            for key in ("heap_min_height_cm", "heap_max_height_cm"):
+                db.session.get(Setting, key).value = str(CONTROL_SETTING_DEFAULTS[key])
+            ref = db.session.get(Setting, "heap_empty_reference_cm")
+            if 0 < float(ref.value) < 30:
+                ref.value = "0"
+            db.session.add(Setting(key="stockpile_range_8_30_v1", value="1"))
         if not db.session.get(Setting, "demo_mode"):
             db.session.add(Setting(key="demo_mode", value=str(app.config["DEMO_MODE"]).lower()))
         if not db.session.get(Workfront, "WF-01"):
@@ -450,8 +457,8 @@ CONTROL_SETTING_DEFAULTS = {
     "heap_startup_pwm": 40,
     "heap_startup_seconds": 1,
     "heap_empty_reference_cm": 0.0,
-    "heap_min_height_cm": 1.2,
-    "heap_max_height_cm": 9.0,
+    "heap_min_height_cm": 8.0,
+    "heap_max_height_cm": 30.0,
 }
 EVENT_WIDGET_HTML = r"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -543,14 +550,48 @@ def _latest_heap_height_reading():
     return newest(identified or distances)
 
 
+def heap_level(v, limits):
+    import math
+    if v.get("sensor_fault"):
+        return None
+    h = v.get("height_cm") if v.get("height_valid") is not False else None
+    if h is None:
+        h = v.get("distance_cm")
+        if h == 0:
+            return None
+    if type(h) not in (float, int) or not math.isfinite(h) or h < 0:
+        return None
+    low, high = limits["heap_min_height_cm"], limits["heap_max_height_cm"]
+    if high <= low:
+        return None
+    return max(0.0, min(100.0, round((h-low)*100/(high-low), 6)))
+
+
+def heap_notice(pct):
+    if pct is None:
+        return ""
+    if pct == 0:
+        return "Minimum heap height reached"
+    if pct < 10:
+        return "Warning: heap level below 10%"
+    if pct == 100:
+        return "Maximum heap height reached"
+    return ""
+
+
 def _reading_payload(reading):
     last = _parse_datetime(reading["timestamp"])
     age = datetime.now(IST) - last if last else None
     state = "ONLINE" if age is not None and timedelta(seconds=-5) <= age <= timedelta(seconds=10) else "STALE"
+    values, units = reading["values"], reading["units"]
+    if any(tag in reading["sensor_id"].upper() for tag in ("HEAP_HEIGHT", "ULTRASONIC", "STOCKPILE")):
+        pct = heap_level(values, control_settings_payload()) if state == "ONLINE" else None
+        values = dict(values, heap_percent=pct, heap_warning=heap_notice(pct))
+        units = dict(units or {}, heap_percent="%")
     return {
         "sensor_id": reading["sensor_id"], "device_id": reading["device_id"],
         "equipment": reading["equipment"], "timestamp": reading["timestamp"],
-        "values": reading["values"], "units": reading["units"],
+        "values": values, "units": units,
         "quality": reading["quality"], "communication_state": state,
     }
 
@@ -603,19 +644,12 @@ def record_production_signals(readings, received_at):
         if 0 < dt <= 3:
             row.rotations += row.last_rpm * dt / 60
     row.last_at, row.last_rpm, row.rpm_source = received_at, rpm, source
-    h = height.get("height_cm")
-    if (type(h) in (int, float) and height.get("height_valid") is not False
-            and not height.get("sensor_fault") and h >= 0):
-        pct = max(0.0, h / cfg["heap_max_cm"] * 100)
-        row.heap_percent = pct
-        if pct >= 90 and not row.heap_alert:
-            row.heap_alert = True
-            db.session.add(Event(category="HEAP", message="Heap reached 90% or above. Check for conveyor blockage.",
-                                 timestamp=received_at))
-        elif pct < 85:
-            row.heap_alert = False
-    else:
-        row.heap_percent = None
+    pct = heap_level(height, control_settings_payload())
+    message = heap_notice(pct)
+    if message and message != heap_notice(row.heap_percent):
+        db.session.add(Event(category="HEAP", message=message, timestamp=received_at))
+    row.heap_percent = pct
+    row.heap_alert = bool(message)
 
 
 def _production_summary(production_date=None):
@@ -1648,9 +1682,9 @@ async function refresh(){
     if(widget==="ultrasonic-reading"){
       shell.classList.add("height-widget");
       const values=data.data?.sensor?.values||{};
-      const valid=typeof values.height_cm==="number"&&Number.isFinite(values.height_cm);
+      const valid=typeof values.heap_percent==="number"&&Number.isFinite(values.heap_percent);
       const display=node("div","height-only","");
-      display.append(node("span","num",valid?values.height_cm.toFixed(2):"—"),node("span","unit","cm"));
+      display.append(node("span","num",valid?values.heap_percent.toFixed(2):"—"),node("span","unit","%"));
       content.appendChild(display);
       status.textContent="";status.hidden=true;
       if(window.parent!==window)window.parent.postMessage({type:"mineops-widget",widget,status:"connected",count:1},"*");
@@ -2745,35 +2779,26 @@ function animateHeap(target, maximum){
   }
   heapAnimation=requestAnimationFrame(frame);
 }
+function heapSample(items){
+  return (items||[]).find(s=>s.sensor_id==="HEAP_HEIGHT_01") ||
+    (items||[]).find(s=>s.values?.heap_percent!=null);
+}
 function heapWarning(items){
-  refreshHeapMaximum();
-  const sample=(items||[]).find(s=>s.sensor_id==="HEAP_HEIGHT_01");
-  const v=sample?.values||{};
-  if(sample?.communication_state!=="ONLINE" || v.sensor_fault || v.height_valid===false ||
-     typeof v.height_cm!=="number" || !heapDisplayMax || v.height_cm/heapDisplayMax<0.9) return "";
-  return '<div role="alert" style="padding:12px;background:#fee2e2;color:#991b1b;border-radius:10px;margin:12px 0;font-weight:700">Heap reached 90% or above. Check for conveyor blockage.</div>';
+  const message=heapSample(items)?.values?.heap_warning;
+  return message ? '<div role="alert" style="padding:12px;background:#fee2e2;color:#991b1b;border-radius:10px;margin:12px 0;font-weight:700">'+esc(message)+'</div>' : "";
 }
 function heapHeightPanel(items){
-  refreshHeapMaximum();
-  const sample=(items||[]).find(s=>s.sensor_id==="HEAP_HEIGHT_01");
-  const v=sample?.values||{};
-  const valid=sample?.communication_state==="ONLINE" && v.height_valid!==false &&
-    !v.sensor_fault && typeof v.height_cm==="number" && Number.isFinite(v.height_cm) && v.height_cm>=0;
-  const distance=sample?.communication_state==="ONLINE" && v.sensor_fault!==true &&
-    typeof v.distance_cm==="number" && Number.isFinite(v.distance_cm) ? v.distance_cm : null;
-  if(!valid){
-    animateHeap(null,heapDisplayMax);
-    return '<div class="heap-height-only">'+(distance===null?"—":distance.toFixed(2))+
-      '<small>cm</small></div>'+note(distance===null?"Waiting for a fresh valid ToF reading.":
-        "Sensor distance · set the empty sensor-to-base distance in Control Center to calculate height.");
+  const target=heapSample(items)?.values?.heap_percent;
+  if(!Number.isFinite(target)){
+    animateHeap(null,100);
+    return note("Waiting for a fresh valid ToF reading.");
   }
-  const target=v.height_cm;
-  const warning=valid && heapDisplayMax && target/heapDisplayMax>=0.9
-    ? '<div role="alert" style="padding:12px;background:#fee2e2;color:#991b1b;border-radius:10px;margin:12px 0;font-weight:700">Heap reached 90% or above. Check for conveyor blockage.</div>' : "";
-  animateHeap(target,heapDisplayMax);
-  return warning+'<div class="heap-height-only"><span id="heap-smooth-value">'+
-    (valid?(heapDisplayed??target).toFixed(2):"—")+'</span><small>cm</small></div>'+
-    '<div class="meter"><i id="heap-smooth-fill" style="width:0%"></i></div>';
+  if(target===0 || target===100)heapDisplayed=target;
+  animateHeap(target,100);
+  const shown=heapDisplayed??target;
+  return heapWarning(items)+'<div class="heap-height-only"><span id="heap-smooth-value">'+
+    shown.toFixed(2)+'</span><small>%</small></div>'+
+    '<div class="meter"><i id="heap-smooth-fill" style="width:'+shown+'%"></i></div>';
 }
 function friendlySensorName(id){
   const names={MOTOR_01:"Truck logistics drive",MOTOR_02:"Coal extraction conveyor",MOTOR_03:"Coal conveyor",MOTOR_04:"Stockpile motor",STONE_01:"Stone detection",HEAP_HEIGHT_01:"Heap height sensor",HEAP_POSITION_01:"Heap position sensor"};
@@ -2923,7 +2948,7 @@ function signalCards(p){
     card("Combined score",'<div class="big">'+show(s.performance_percent)+'<small>%</small></div>'+
       note("Laps "+show(s.lap_score)+"% · Extractor "+show(s.extractor_score)+"% · Heap "+show(s.heap_score)+"%"))+
     card("Extractor rotations",'<div class="big">'+show(s.extractor_rotations)+'</div>'+note((typeof s.rpm==="number"?num(s.rpm)+" RPM · ":"")+(s.rpm_source||"Waiting for PWM telemetry")))+
-    card("Heap level",'<div class="big">'+show(s.heap_percent)+'<small>%</small></div>'+note("Relative to configured maximum"))+
+    card("Heap level",'<div class="big">'+show(s.heap_percent)+'<small>%</small></div>'+note("Relative to the configured minimum and maximum"))+
     '</div>'+((s.performance_percent==null)?note("Set extractor targets and calibrate the heap to calculate the combined score."):"");
 }
 function productionCards(p){
