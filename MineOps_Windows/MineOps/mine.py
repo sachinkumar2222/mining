@@ -1323,6 +1323,11 @@ def reset_device_truck_laps():
         else:
             saved.count = 0
             saved.updated_at = updated_at
+    daily = db.session.get(DailyLapProduction, today_ist())
+    if daily is not None:
+        daily.laps = 0
+        daily.tonnes = 0.0
+        daily.updated_at = updated_at
     db.session.commit()
     return jsonify(laps=truck_lap_totals())
 
@@ -1596,6 +1601,7 @@ EMBED_WIDGETS = {
     "events": "MineOps events",
     "ultrasonic-reading": "Heap height",
     "daily-target": "Daily production target",
+    "production-summary": "Production summary",
 }
 EMBED_WIDGET_EQUIPMENT = {
     "truck-logistics": "conveyor", "truck-stopping": "conveyor",
@@ -1662,6 +1668,16 @@ main.target-widget section{padding:12px 16px;justify-content:center}
 .target-save{height:46px;padding:0 18px;border-radius:10px;border:1px solid rgba(255,255,255,.25);background:#0ea5e9;color:#ffffff;font-size:20px;font-weight:800;cursor:pointer;white-space:nowrap}
 .target-save:hover{filter:brightness(1.1)}
 .target-save:disabled{opacity:.6;cursor:wait}
+main.prod-widget{width:640px;height:286px;border-radius:16px;background:rgba(15,23,42,.56);backdrop-filter:blur(14px) saturate(160%);-webkit-backdrop-filter:blur(14px) saturate(160%);border:1px solid rgba(148,163,184,.38);box-shadow:0 10px 28px rgba(0,0,0,.4)}
+main.prod-widget header{height:46px;padding:8px 16px}
+main.prod-widget h1{font-size:20px;color:#e0f2fe}
+main.prod-widget .status{font-size:16px}
+main.prod-widget section{padding:12px 14px;justify-content:center}
+.prod-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;width:100%}
+.prod-card{padding:10px 14px;border-radius:12px;background:rgba(255,255,255,.09);border:1px solid rgba(255,255,255,.2);display:flex;flex-direction:column;gap:3px}
+.prod-lbl{font-size:16px;font-weight:800;color:#cbd5e1;text-transform:uppercase;letter-spacing:.03em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.prod-val{font-size:28px;font-weight:800;color:#ffffff;line-height:1.15;font-variant-numeric:tabular-nums;text-shadow:0 1px 4px rgba(0,0,0,.9)}
+.prod-sub{font-size:15px;font-weight:600;color:#94a3b8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 </style></head><body><main id="widget-shell"><header><h1 id="title">MineOps Widget</h1><span id="status" class="status" hidden></span></header><section id="content"><div class="empty">Loading…</div></section></main>
 <script>
 "use strict";
@@ -1735,6 +1751,27 @@ async function refresh(){
       content.appendChild(pwmRow);
       status.textContent="";
       if(window.parent!==window)window.parent.postMessage({type:"mineops-widget",widget,status:"connected",count:0},"*");
+      return;
+    }
+    if(widget==="production-summary"){
+      shell.classList.add("prod-widget");
+      const d=data.data||{},s=d.signals||{};
+      const fmt=v=>typeof v==="number"&&Number.isFinite(v)?v.toLocaleString("en-IN",{maximumFractionDigits:2}):"—";
+      const cards=[
+        ["Extractor rotations",fmt(s.extractor_rotations),(typeof s.rpm==="number"?fmt(s.rpm)+" RPM":"0 RPM")+" · "+(s.rpm_source||"PWM estimate")],
+        ["Target achieved",fmt(d.achievement_percent)+"%",d.production_date||"—"],
+        ["Estimated production",fmt(d.actual_tonnes)+" t",fmt(d.lap_count)+" laps · "+fmt(d.tonnes_per_lap)+" t/lap"],
+        ["Daily target",fmt(d.target_tonnes)+" t","Target"]
+      ];
+      const grid=node("div","prod-grid","");
+      for(const [lbl,val,sub] of cards){
+        const c=node("div","prod-card","");
+        c.append(node("span","prod-lbl",lbl),node("span","prod-val",val),node("span","prod-sub",sub));
+        grid.appendChild(c);
+      }
+      content.appendChild(grid);
+      status.textContent="Live · "+new Date().toLocaleTimeString();status.hidden=false;
+      if(window.parent!==window)window.parent.postMessage({type:"mineops-widget",widget,status:"connected",count:4},"*");
       return;
     }
     if(widget==="daily-target"){
@@ -1869,6 +1906,8 @@ def embedded_readonly_widget_data(widget):
             target = db.session.get(ProductionTarget, date)
             data = {"production_date": date,
                     "target_tonnes": target.tonnes if target else 1000.0}
+        elif widget == "production-summary":
+            data = _production_summary()
         elif widget == "controller":
             data = {"devices": [_device_payload(item) for item in _live_telemetry().devices()],
                     "settings": control_settings_payload()}
