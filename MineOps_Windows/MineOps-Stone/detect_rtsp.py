@@ -758,6 +758,15 @@ html,body{width:100%;height:100%;margin:0;padding:0;background:transparent !impo
 .hist-table th{text-align:left;padding:8px 10px;font-size:15px;font-weight:800;color:#94a3b8;text-transform:uppercase;border-bottom:1px solid rgba(255,255,255,.16);position:sticky;top:0;background:rgba(15,23,42,.92)}
 .hist-table td{padding:9px 10px;font-size:20px;font-weight:600;color:#f8fafc;border-bottom:1px solid rgba(255,255,255,.1);white-space:nowrap}
 .hist-table td.id{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;color:#cbd5e1}
+.inspect-btn{border:0;border-radius:999px;background:#f8fafc;color:#0f172a;padding:6px 14px;font-size:16px;font-weight:800;cursor:pointer;white-space:nowrap}
+.inspect-btn:hover{filter:brightness(.92)}
+.modal{position:absolute;inset:0;z-index:20;background:rgba(9,13,22,.94);display:none;flex-direction:column;padding:12px 14px;gap:8px}
+.modal.open{display:flex}
+.modal-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-shrink:0}
+.modal-head strong{font-size:20px;font-weight:800;letter-spacing:.03em;color:#f8fafc}
+.close-btn{border:1px solid rgba(255,255,255,.25);background:rgba(255,255,255,.1);color:#f8fafc;border-radius:8px;width:34px;height:34px;font-size:20px;font-weight:800;cursor:pointer;line-height:1}
+.modal-img{flex:1;min-height:0;width:100%;object-fit:contain;border-radius:10px;background:#000}
+.modal-meta{font-size:16px;color:#cbd5e1;flex-shrink:0}
 .empty{margin:auto;color:#cbd5e1;font-size:20px;text-align:center}
 </style></head><body><main class="shell">
 <header class="bar"><div class="tabs"><button class="tab" data-tab="stream">Live Stream</button><button class="tab" data-tab="history" id="hist-tab">Detection History</button></div><span id="state-badge" class="badge warn">CONNECTING</span></header>
@@ -766,6 +775,11 @@ html,body{width:100%;height:100%;margin:0;padding:0;background:transparent !impo
   <section id="pane-history" class="pane alerts-pane">
     <div id="hist-list" class="list"><div class="empty">Loading history…</div></div>
   </section>
+  <div id="inspect-modal" class="modal">
+    <div class="modal-head"><strong id="inspect-title">DETECTION</strong><button id="inspect-close" class="close-btn" type="button">×</button></div>
+    <img id="inspect-img" class="modal-img" alt="Detection capture">
+    <div id="inspect-meta" class="modal-meta"></div>
+  </div>
 </div></main>
 <script>
 const $=id=>document.getElementById(id);
@@ -800,6 +814,15 @@ async function pollFrame(){
 function fmtIst(utc){
   try{return new Date(utc).toLocaleString("en-IN",{timeZone:"Asia/Kolkata",day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit",second:"2-digit",hour12:false});}catch{return utc||"";}
 }
+let latestEvents=[];
+function openInspect(idx){
+  const e=latestEvents[idx];if(!e||!e.image)return;
+  $("inspect-title").textContent="DETECTION "+String(e.id||"").slice(0,8).toUpperCase();
+  $("inspect-img").src=basePath+"/evidence/"+encodeURIComponent(e.image);
+  $("inspect-meta").textContent=fmtIst(e.utc)+" IST · confidence "+Math.round(Number(e.confidence||0)*100)+"% · receipt to detection "+(e.receipt_to_detection_ms??"—")+" ms · confirmation "+(e.confirmation_ms??"—")+" ms";
+  $("inspect-modal").classList.add("open");
+}
+$("inspect-close").onclick=()=>{$("inspect-modal").classList.remove("open");};
 async function pollInfo(){
   try{
     const [stR,evR]=await Promise.all([
@@ -819,12 +842,13 @@ async function pollInfo(){
     }
     if(evR.ok){
       const evs=await evR.json();
+      latestEvents=evs.slice(0,50);
       $("hist-tab").textContent="Detection History ("+evs.length+")";
       const list=$("hist-list");
       if(!evs.length){list.innerHTML='<div class="empty">No detection history yet.</div>';}
       else{
-        list.innerHTML='<table class="hist-table"><thead><tr><th>ID</th><th>Time · IST</th><th>Observation</th><th>Conf</th></tr></thead><tbody>'+
-          evs.slice(0,50).map(e=>'<tr><td class="id">'+String(e.id||"").slice(0,8).toUpperCase()+'</td><td>'+fmtIst(e.utc)+'</td><td>Stone appearance</td><td>'+Math.round(Number(e.confidence||0)*100)+'%</td></tr>').join("")+
+        list.innerHTML='<table class="hist-table"><thead><tr><th>ID</th><th>Time · IST</th><th>Observation</th><th>Conf</th><th>Evidence</th></tr></thead><tbody>'+
+          latestEvents.map((e,i)=>'<tr><td class="id">'+String(e.id||"").slice(0,8).toUpperCase()+'</td><td>'+fmtIst(e.utc)+'</td><td>Stone appearance</td><td>'+Math.round(Number(e.confidence||0)*100)+'%</td><td><button class="inspect-btn" type="button" onclick="openInspect('+i+')">INSPECT CAPTURE</button></td></tr>').join("")+
           '</tbody></table>';
       }
     }
