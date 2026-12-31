@@ -737,13 +737,13 @@ class Detector:
 WIDGET_HTML = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>StoneWatch Widget</title><style>
 *{box-sizing:border-box}
-html,body{width:100%;height:100%;margin:0;padding:0;background:transparent !important;color:#f8fafc;font:13px/1.35 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;overflow:hidden}
-.shell{width:100%;height:100%;display:flex;flex-direction:column;background:rgba(15,23,42,.58);backdrop-filter:blur(14px) saturate(160%);-webkit-backdrop-filter:blur(14px) saturate(160%);border:1px solid rgba(148,163,184,.35);border-radius:16px;overflow:hidden;box-shadow:0 10px 28px rgba(0,0,0,.4)}
-.bar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;border-bottom:1px solid rgba(255,255,255,.14);flex-shrink:0}
-.tabs{display:flex;gap:6px}
-.tab{border:1px solid rgba(255,255,255,.2);background:rgba(255,255,255,.08);color:#cbd5e1;border-radius:9px;padding:6px 12px;font-size:12px;font-weight:800;letter-spacing:.04em;cursor:pointer;text-transform:uppercase}
+html,body{width:100%;height:100%;margin:0;padding:0;background:transparent !important;color:#f8fafc;font:20px/1.3 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;overflow:hidden;display:flex;align-items:center;justify-content:center}
+.shell{width:60%;height:60%;min-width:380px;min-height:280px;display:flex;flex-direction:column;background:rgba(15,23,42,.62);backdrop-filter:blur(14px) saturate(160%);-webkit-backdrop-filter:blur(14px) saturate(160%);border:1px solid rgba(148,163,184,.38);border-radius:16px;overflow:hidden;box-shadow:0 10px 28px rgba(0,0,0,.45)}
+.bar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 14px;border-bottom:1px solid rgba(255,255,255,.14);flex-shrink:0}
+.tabs{display:flex;gap:8px}
+.tab{border:1px solid rgba(255,255,255,.22);background:rgba(255,255,255,.08);color:#cbd5e1;border-radius:10px;padding:7px 14px;font-size:20px;font-weight:800;letter-spacing:.03em;cursor:pointer;text-transform:uppercase}
 .tab.active{background:#f8fafc;color:#0f172a;border-color:#f8fafc}
-.badge{padding:4px 10px;border-radius:999px;font-size:11px;font-weight:800;letter-spacing:.04em;text-transform:uppercase;background:rgba(34,197,94,.22);color:#86efac;border:1px solid rgba(34,197,94,.45)}
+.badge{padding:5px 12px;border-radius:999px;font-size:18px;font-weight:800;letter-spacing:.03em;text-transform:uppercase;background:rgba(34,197,94,.22);color:#86efac;border:1px solid rgba(34,197,94,.45);white-space:nowrap}
 .badge.alert{background:rgba(239,68,68,.28);color:#fecaca;border-color:rgba(239,68,68,.65)}
 .badge.warn{background:rgba(245,158,11,.22);color:#fde68a;border-color:rgba(245,158,11,.45)}
 .body{flex:1;min-height:0;position:relative;display:flex;flex-direction:column}
@@ -751,18 +751,18 @@ html,body{width:100%;height:100%;margin:0;padding:0;background:transparent !impo
 .pane.active{display:flex}
 .stream-wrap{flex:1;min-height:0;background:#090d16;display:flex;align-items:center;justify-content:center;position:relative}
 .stream-wrap img{width:100%;height:100%;object-fit:contain;display:block}
-.stream-msg{position:absolute;inset:auto 12px 12px 12px;text-align:center;font-size:12px;font-weight:700;color:#e2e8f0;text-shadow:0 1px 4px #000}
-.alerts-pane{padding:10px 12px;gap:8px;overflow:hidden}
-.summary{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;flex-shrink:0}
-.stat{padding:8px 10px;border-radius:10px;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.16)}
-.stat small{display:block;font-size:10px;font-weight:700;color:#94a3b8;text-transform:uppercase}
-.stat b{display:block;margin-top:2px;font-size:20px;font-weight:800;color:#ffffff}
-.banner{padding:9px 12px;border-radius:10px;background:rgba(239,68,68,.25);border:1px solid rgba(239,68,68,.6);color:#fecaca;font-size:12px;font-weight:800;flex-shrink:0}
-.list{flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:6px;padding-right:2px}
-.alert-item{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border-radius:10px;background:rgba(255,255,255,.07);border:1px solid rgba(239,68,68,.35)}
-.alert-item strong{font-size:12px;color:#fecaca}
-.alert-item span{font-size:11px;color:#cbd5e1;white-space:nowrap}
-.empty{margin:auto;color:#94a3b8;font-size:12px;text-align:center}
+.stream-msg{position:absolute;inset:auto 12px 12px 12px;text-align:center;font-size:20px;font-weight:700;color:#e2e8f0;text-shadow:0 1px 4px #000}
+.alerts-pane{padding:12px 14px;gap:10px;overflow:hidden}
+.summary{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;flex-shrink:0}
+.stat{padding:10px 12px;border-radius:12px;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.16)}
+.stat small{display:block;font-size:16px;font-weight:700;color:#cbd5e1;text-transform:uppercase}
+.stat b{display:block;margin-top:2px;font-size:28px;font-weight:800;color:#ffffff}
+.banner{padding:10px 14px;border-radius:10px;background:rgba(239,68,68,.28);border:1px solid rgba(239,68,68,.65);color:#fecaca;font-size:20px;font-weight:800;flex-shrink:0}
+.list{flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:8px;padding-right:2px}
+.alert-item{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border-radius:10px;background:rgba(255,255,255,.08);border:1px solid rgba(239,68,68,.4)}
+.alert-item strong{font-size:20px;color:#fecaca}
+.alert-item span{font-size:20px;color:#e2e8f0;white-space:nowrap}
+.empty{margin:auto;color:#cbd5e1;font-size:20px;text-align:center}
 </style></head><body><main class="shell">
 <header class="bar"><div class="tabs"><button class="tab" data-tab="stream">Live Stream</button><button class="tab" data-tab="alerts">Alerts</button></div><span id="state-badge" class="badge warn">CONNECTING</span></header>
 <div class="body">
@@ -815,21 +815,21 @@ async function pollInfo(){
     if(stR.ok){
       const st=await stR.json();
       const badge=$("state-badge");
-      if(st.state==="stone"){
+      if(st.state==="present"||st.state==="stone"){
         badge.className="badge alert";badge.textContent="STONE DETECTED";
         $("live-banner").hidden=false;
-      }else if(st.state==="clear"){
-        badge.className="badge";badge.textContent="PROCESSING · CLEAR";
+      }else if(st.state==="unknown"){
+        badge.className="badge warn";badge.textContent="OFFLINE / STALE";
         $("live-banner").hidden=true;
       }else{
-        badge.className="badge warn";badge.textContent="OFFLINE / STALE";
+        badge.className="badge";badge.textContent="PROCESSING · LIVE";
         $("live-banner").hidden=true;
       }
     }
     if(spR.ok){
       const sp=await spR.json();
       $("today-count").textContent=sp.today_count??0;
-      $("total-count").textContent=sp.count??0;
+      $("total-count").textContent=sp.event_count??sp.count??0;
     }
     if(evR.ok){
       const evs=(await evR.json()).slice(0,25);
