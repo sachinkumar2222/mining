@@ -1632,14 +1632,15 @@ main.height-widget section{height:72px;padding:6px 10px;justify-content:center}
 main.height-widget .height-only{padding-top:0;align-items:baseline}
 main.height-widget .height-only .num{font-size:36px}
 main.height-widget .height-only .unit{font-size:15px}
-main.target-widget{width:460px;height:152px;border-radius:16px;background:rgba(15,23,42,.56);backdrop-filter:blur(14px) saturate(160%);-webkit-backdrop-filter:blur(14px) saturate(160%);border:1px solid rgba(148,163,184,.38);box-shadow:0 10px 28px rgba(0,0,0,.4)}
-main.target-widget header{height:40px;padding:8px 14px}
-main.target-widget h1{font-size:18px;color:#e0f2fe}
-main.target-widget section{padding:10px 14px;justify-content:center}
-.target-form{display:grid;grid-template-columns:1fr 1fr auto;gap:10px;align-items:end}
-.target-field{display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:700;color:#cbd5e1;text-transform:uppercase;letter-spacing:.04em}
-.target-field input{width:100%;height:42px;border-radius:10px;border:1px solid rgba(255,255,255,.22);background:rgba(15,23,42,.7);color:#ffffff;padding:0 10px;font-size:18px;font-weight:700;outline:none}
-.target-save{height:42px;padding:0 16px;border-radius:10px;border:1px solid rgba(255,255,255,.25);background:#0ea5e9;color:#ffffff;font-size:18px;font-weight:800;cursor:pointer;white-space:nowrap}
+main.target-widget{width:580px;height:178px;border-radius:16px;background:rgba(15,23,42,.56);backdrop-filter:blur(14px) saturate(160%);-webkit-backdrop-filter:blur(14px) saturate(160%);border:1px solid rgba(148,163,184,.38);box-shadow:0 10px 28px rgba(0,0,0,.4)}
+main.target-widget header{height:48px;padding:8px 16px}
+main.target-widget h1{font-size:22px;color:#e0f2fe}
+main.target-widget .status{font-size:20px}
+main.target-widget section{padding:12px 16px;justify-content:center}
+.target-form{display:grid;grid-template-columns:1.15fr .85fr auto;gap:12px;align-items:end}
+.target-field{display:flex;flex-direction:column;gap:6px;font-size:20px;font-weight:800;color:#e2e8f0;text-transform:uppercase;letter-spacing:.03em}
+.target-field input{width:100%;height:46px;border-radius:10px;border:1px solid rgba(255,255,255,.22);background:rgba(15,23,42,.7);color:#ffffff;padding:0 10px;font-size:20px;font-weight:700;outline:none}
+.target-save{height:46px;padding:0 18px;border-radius:10px;border:1px solid rgba(255,255,255,.25);background:#0ea5e9;color:#ffffff;font-size:20px;font-weight:800;cursor:pointer;white-space:nowrap}
 .target-save:hover{filter:brightness(1.1)}
 .target-save:disabled{opacity:.6;cursor:wait}
 </style></head><body><main id="widget-shell"><header><h1 id="title">MineOps Widget</h1><span id="status" class="status" hidden></span></header><section id="content"><div class="empty">Loading…</div></section></main>
