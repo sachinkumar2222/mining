@@ -1576,6 +1576,7 @@ EMBED_WIDGETS = {
     "coal-extraction": "Coal extraction conveyor",
     "events": "MineOps events",
     "ultrasonic-reading": "Heap height",
+    "daily-target": "Daily production target",
 }
 EMBED_WIDGET_EQUIPMENT = {
     "truck-logistics": "conveyor", "truck-stopping": "conveyor",
@@ -1631,6 +1632,16 @@ main.height-widget section{height:72px;padding:6px 10px;justify-content:center}
 main.height-widget .height-only{padding-top:0;align-items:baseline}
 main.height-widget .height-only .num{font-size:36px}
 main.height-widget .height-only .unit{font-size:15px}
+main.target-widget{width:460px;height:152px;border-radius:16px;background:rgba(15,23,42,.56);backdrop-filter:blur(14px) saturate(160%);-webkit-backdrop-filter:blur(14px) saturate(160%);border:1px solid rgba(148,163,184,.38);box-shadow:0 10px 28px rgba(0,0,0,.4)}
+main.target-widget header{height:40px;padding:8px 14px}
+main.target-widget h1{font-size:18px;color:#e0f2fe}
+main.target-widget section{padding:10px 14px;justify-content:center}
+.target-form{display:grid;grid-template-columns:1fr 1fr auto;gap:10px;align-items:end}
+.target-field{display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:700;color:#cbd5e1;text-transform:uppercase;letter-spacing:.04em}
+.target-field input{width:100%;height:42px;border-radius:10px;border:1px solid rgba(255,255,255,.22);background:rgba(15,23,42,.7);color:#ffffff;padding:0 10px;font-size:18px;font-weight:700;outline:none}
+.target-save{height:42px;padding:0 16px;border-radius:10px;border:1px solid rgba(255,255,255,.25);background:#0ea5e9;color:#ffffff;font-size:18px;font-weight:800;cursor:pointer;white-space:nowrap}
+.target-save:hover{filter:brightness(1.1)}
+.target-save:disabled{opacity:.6;cursor:wait}
 </style></head><body><main id="widget-shell"><header><h1 id="title">MineOps Widget</h1><span id="status" class="status" hidden></span></header><section id="content"><div class="empty">Loading…</div></section></main>
 <script>
 "use strict";
@@ -1671,7 +1682,7 @@ async function sendPwm(pwm){
   }catch(_err){}
 }
 async function refresh(){
-  if(pwmDragging)return;
+  if(pwmDragging||shell.classList.contains("target-widget"))return;
   try{
     const response=await fetch("/api/embed/widget-data/"+encodeURIComponent(widget)+"?key="+encodeURIComponent(key),{cache:"no-store"});
     const data=await response.json();if(!response.ok)throw new Error(data.error||"Widget link unavailable");
@@ -1704,6 +1715,35 @@ async function refresh(){
       content.appendChild(pwmRow);
       status.textContent="";
       if(window.parent!==window)window.parent.postMessage({type:"mineops-widget",widget,status:"connected",count:0},"*");
+      return;
+    }
+    if(widget==="daily-target"){
+      shell.classList.add("target-widget");
+      const form=document.createElement("form");form.className="target-form";
+      const dWrap=node("label","target-field","Date");
+      const dIn=document.createElement("input");dIn.type="date";dIn.value=data.data?.production_date||"";dIn.required=true;
+      dWrap.appendChild(dIn);
+      const tWrap=node("label","target-field","Target (t)");
+      const tIn=document.createElement("input");tIn.type="number";tIn.min="1";tIn.max="1000000";tIn.step="any";tIn.value=data.data?.target_tonnes??1000;tIn.required=true;
+      tWrap.appendChild(tIn);
+      const btn=node("button","target-save","Save target");btn.type="submit";
+      form.append(dWrap,tWrap,btn);
+      form.onsubmit=async e=>{
+        e.preventDefault();btn.disabled=true;status.hidden=false;status.textContent="Saving…";
+        try{
+          const r=await fetch("/api/embed/widget-target?key="+encodeURIComponent(key),{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({production_date:dIn.value,target_tonnes:Number(tIn.value)})});
+          const res=await r.json();if(!r.ok)throw new Error(res.error||"Save failed");
+          status.textContent="Saved · "+res.target_tonnes+" t";
+        }catch(err){status.textContent=err.message;}
+        finally{btn.disabled=false;}
+      };
+      dIn.onchange=async ()=>{
+        const r=await fetch("/api/embed/widget-data/daily-target?key="+encodeURIComponent(key)+"&date="+encodeURIComponent(dIn.value),{cache:"no-store"});
+        if(r.ok){const j=await r.json();tIn.value=j.data?.target_tonnes??1000;}
+      };
+      content.appendChild(form);
+      status.hidden=false;if(!status.textContent)status.textContent="Ready";
+      if(window.parent!==window)window.parent.postMessage({type:"mineops-widget",widget,status:"connected",count:1},"*");
       return;
     }
     if(widget==="ultrasonic-reading"){
@@ -1804,6 +1844,11 @@ def embedded_readonly_widget_data(widget):
         elif widget == "ultrasonic-reading":
             reading = _latest_heap_height_reading()
             data = {"sensor": _reading_payload(reading) if reading else None}
+        elif widget == "daily-target":
+            date = request.args.get("date") or today_ist()
+            target = db.session.get(ProductionTarget, date)
+            data = {"production_date": date,
+                    "target_tonnes": target.tonnes if target else 1000.0}
         elif widget == "controller":
             data = {"devices": [_device_payload(item) for item in _live_telemetry().devices()],
                     "settings": control_settings_payload()}
@@ -1854,6 +1899,30 @@ def embedded_widget_pwm(widget):
     db.session.commit()
     _record_dashboard_activity()
     return jsonify(widget=widget, pwm_key=pwm_key, pwm_percent=pwm)
+
+
+@api.post("/embed/widget-target")
+def embedded_widget_target():
+    if not _valid_event_embed_key(request.args.get("key", "")):
+        return error("Widget control link is invalid or revoked", 404)
+    data = request.get_json(silent=True) or {}
+    tonnes = data.get("target_tonnes")
+    date = data.get("production_date", today_ist())
+    if not isinstance(tonnes, (int, float)) or isinstance(tonnes, bool) or not 1 <= tonnes <= 1_000_000:
+        return error("target_tonnes must be between 1 and 1000000", 400)
+    if not isinstance(date, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):
+        return error("production_date must use YYYY-MM-DD", 400)
+    try:
+        datetime.strptime(date, "%Y-%m-%d")
+    except ValueError:
+        return error("production_date is not a valid date", 400)
+    target = db.session.get(ProductionTarget, date) or ProductionTarget(
+        production_date=date, tonnes=tonnes, updated_at=now_ist()
+    )
+    target.tonnes, target.updated_at = float(tonnes), now_ist()
+    db.session.add(target)
+    db.session.commit()
+    return jsonify(_production_summary(date)), 200
 
 
 @api.get("/embed/widget-command-status/<command_id>")
