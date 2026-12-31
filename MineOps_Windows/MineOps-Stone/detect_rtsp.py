@@ -738,7 +738,7 @@ WIDGET_HTML = r"""<!doctype html><html lang="en"><head><meta charset="utf-8"><me
 <title>StoneWatch Widget</title><style>
 *{box-sizing:border-box}
 html,body{width:100%;height:100%;margin:0;padding:0;background:transparent !important;color:#f8fafc;font:20px/1.3 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;overflow:hidden;display:flex;align-items:center;justify-content:center}
-.shell{width:60%;height:60%;min-width:380px;min-height:280px;display:flex;flex-direction:column;background:rgba(15,23,42,.62);backdrop-filter:blur(14px) saturate(160%);-webkit-backdrop-filter:blur(14px) saturate(160%);border:1px solid rgba(148,163,184,.38);border-radius:16px;overflow:hidden;box-shadow:0 10px 28px rgba(0,0,0,.45)}
+.shell{width:72%;height:72%;min-width:440px;min-height:320px;display:flex;flex-direction:column;background:rgba(15,23,42,.62);backdrop-filter:blur(14px) saturate(160%);-webkit-backdrop-filter:blur(14px) saturate(160%);border:1px solid rgba(148,163,184,.38);border-radius:16px;overflow:hidden;box-shadow:0 10px 28px rgba(0,0,0,.45)}
 .bar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 14px;border-bottom:1px solid rgba(255,255,255,.14);flex-shrink:0}
 .tabs{display:flex;gap:8px}
 .tab{border:1px solid rgba(255,255,255,.22);background:rgba(255,255,255,.08);color:#cbd5e1;border-radius:10px;padding:7px 14px;font-size:20px;font-weight:800;letter-spacing:.03em;cursor:pointer;text-transform:uppercase}
