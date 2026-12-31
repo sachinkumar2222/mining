@@ -1103,19 +1103,19 @@ html,body{width:100%;height:100%;margin:0;padding:0;background:transparent !impo
 .pane.active{display:flex}
 .stream-wrap{flex:1;min-height:0;background:#090d16;display:flex;align-items:center;justify-content:center;position:relative}
 .stream-wrap img{width:100%;height:100%;object-fit:contain;display:block}
-.stream-msg{position:absolute;inset:auto 12px 54px 12px;text-align:center;font-size:20px;font-weight:700;color:#e2e8f0;text-shadow:0 1px 4px #000}
-.stream-overlay{position:absolute;left:10px;right:10px;bottom:10px;display:flex;flex-wrap:wrap;gap:8px;justify-content:center;pointer-events:none}
-.lvl-pill{padding:6px 12px;border-radius:10px;background:rgba(15,23,42,.78);border:1px solid rgba(255,255,255,.22);color:#e2e8f0;font-size:20px;font-weight:800;backdrop-filter:blur(8px)}
-.lvl-pill.loaded{background:rgba(22,163,74,.82);border-color:#86efac;color:#ffffff}
-.lvl-pill.empty{background:rgba(217,119,6,.82);border-color:#fde68a;color:#ffffff}
+.stream-msg{position:absolute;inset:auto 12px 12px 12px;text-align:center;font-size:20px;font-weight:700;color:#e2e8f0;text-shadow:0 1px 4px #000}
+.stream-overlay{position:absolute;top:10px;left:10px;display:flex;flex-direction:column;align-items:flex-start;gap:6px;pointer-events:none}
+.lvl-pill{padding:6px 12px;border-radius:10px;background:rgba(37,99,235,.88);border:1px solid #93c5fd;color:#ffffff;font-size:20px;font-weight:800;backdrop-filter:blur(8px);text-shadow:0 1px 2px rgba(0,0,0,.6)}
+.lvl-pill.loaded{background:rgba(22,163,74,.92);border-color:#86efac;color:#ffffff}
+.lvl-pill.empty{background:rgba(234,88,12,.92);border-color:#fed7aa;color:#ffffff}
 .laps-pane{padding:12px 14px;overflow-y:auto}
 .laps-table{width:100%;border-collapse:collapse;font-size:20px}
 .laps-table th{text-align:left;padding:10px 12px;font-size:16px;font-weight:800;color:#94a3b8;text-transform:uppercase;border-bottom:1px solid rgba(255,255,255,.16)}
 .laps-table td{padding:12px;font-size:22px;font-weight:700;color:#f8fafc;border-bottom:1px solid rgba(255,255,255,.1);font-variant-numeric:tabular-nums}
 .laps-table td.count{font-size:28px;font-weight:800;color:#ffffff}
-.state-tag{display:inline-block;padding:4px 10px;border-radius:8px;font-size:18px;font-weight:800;background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.22)}
-.state-tag.loaded{background:rgba(34,197,94,.24);border-color:rgba(34,197,94,.5);color:#bbf7d0}
-.state-tag.empty{background:rgba(245,158,11,.24);border-color:rgba(245,158,11,.5);color:#fde68a}
+.state-tag{display:inline-block;padding:4px 10px;border-radius:8px;font-size:18px;font-weight:800;background:rgba(37,99,235,.88);border:1px solid #93c5fd;color:#ffffff}
+.state-tag.loaded{background:rgba(22,163,74,.92);border-color:#86efac;color:#ffffff}
+.state-tag.empty{background:rgba(234,88,12,.92);border-color:#fed7aa;color:#ffffff}
 </style></head><body><main class="shell">
 <header class="bar"><div class="tabs"><button class="tab" data-tab="stream">Live Stream</button><button class="tab" data-tab="laps">Lap Counts</button></div><span id="state-badge" class="badge warn">CONNECTING</span></header>
 <div class="body">
