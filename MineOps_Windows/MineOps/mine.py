@@ -1308,6 +1308,25 @@ def receive_truck_laps():
     return jsonify(laps=truck_lap_totals())
 
 
+@api.post("/device/truck-laps/reset")
+def reset_device_truck_laps():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not isinstance(data.get("device_id"), str):
+        return error("Expected a JSON object with device_id.", 400)
+    if not device_token_matches(data["device_id"], request.headers.get("X-Device-Token")):
+        return error("Invalid device credentials.", 401)
+    updated_at = now_ist()
+    for level in (1, 2, 3):
+        saved = db.session.get(TruckLap, level)
+        if saved is None:
+            db.session.add(TruckLap(level=level, count=0, updated_at=updated_at))
+        else:
+            saved.count = 0
+            saved.updated_at = updated_at
+    db.session.commit()
+    return jsonify(laps=truck_lap_totals())
+
+
 def truck_lap_totals():
     saved = {row.level: row for row in TruckLap.query.all()}
     return [

@@ -127,6 +127,12 @@ class LapStore:
     def save(self, updated):
         self.counts = updated
 
+    def reset(self):
+        with self.lock:
+            self.counts = dict.fromkeys(LEVELS, 0)
+            self.states = {}
+            return self.counts.copy()
+
     def merge(self, totals):
         with self.lock:
             updated = {key: max(self.counts[key], totals[key]) for key in LEVELS}
@@ -885,7 +891,7 @@ $('saveBtn').onclick=async()=>{
 fetch('/zones').then(r=>r.json()).then(v=>{saved=v;reset()}).catch(reset);
 </script></body></html>"""
 
-def start_feed_server(previews, lock, store, config, config_path):
+def start_feed_server(previews, lock, store, config, config_path, token=None):
     from urllib.parse import urlsplit, parse_qs
     import shutil
     captures = {}
@@ -1054,7 +1060,7 @@ tr:last-child td{border-bottom:0}
 .state-tag{display:inline-block;padding:3px 9px;border-radius:6px;font-size:12px;font-weight:800;text-transform:uppercase;background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.2)}
 @media(max-width:900px){.grid{grid-template-columns:1fr}}
 </style></head><body>
-<header class="topbar"><div class="brand">TruckWatch <span>Haulage · Laps</span></div><div class="topright"><span id="conn" class="pill off">● Connecting…</span><a class="btn primary" href="/calibrate">Adjust Zones</a></div></header>
+<header class="topbar"><div class="brand">TruckWatch <span>Haulage · Laps</span></div><div class="topright"><span id="conn" class="pill off">● Connecting…</span><button id="reset-btn" class="btn" type="button">Reset Laps</button><a class="btn primary" href="/calibrate">Adjust Zones</a></div></header>
 <main><div class="grid">
 <section class="card"><div class="card-head"><h2>Live Truck Camera</h2><span class="badge" id="cam-badge">RTSP</span></div><div class="feed"><div id="empty" class="empty"><b>◎</b>Waiting for camera feed…</div><img id="feed" alt="Truck feed" hidden></div></section>
 <section class="card"><div class="card-head"><h2>Level Status &amp; Laps</h2><span class="badge">LEVELS 1–3</span></div><table><thead><tr><th>Zone</th><th>Laps</th><th>State</th></tr></thead><tbody id="rows"><tr><td colspan="3" style="text-align:center;color:var(--muted)">Loading…</td></tr></tbody></table></section>
@@ -1083,6 +1089,7 @@ async function refresh(){
     if(old)URL.revokeObjectURL(old);
   }catch{$('feed').hidden=true;$('empty').hidden=false;$('empty').innerHTML='<b>◎</b>Camera unavailable (check RTSP)';$('cam-badge').textContent='OFFLINE';}
 }
+$('reset-btn').onclick=async()=>{const b=$('reset-btn');b.disabled=true;try{const r=await fetch('/reset',{method:'POST'});if(r.ok)await refresh();}finally{b.disabled=false;}};
 setInterval(refresh,600);refresh();
 </script></body></html>"""
                 self.reply(200, body.encode(), "text/html; charset=utf-8")
@@ -1098,6 +1105,9 @@ html,body{width:100%;height:100%;margin:0;padding:0;background:transparent !impo
 .tab.active{background:#f8fafc;color:#0f172a;border-color:#f8fafc}
 .badge{padding:5px 12px;border-radius:999px;font-size:18px;font-weight:800;letter-spacing:.03em;text-transform:uppercase;background:rgba(34,197,94,.22);color:#86efac;border:1px solid rgba(34,197,94,.45);white-space:nowrap}
 .badge.warn{background:rgba(239,68,68,.24);color:#fecaca;border-color:rgba(239,68,68,.55)}
+.reset-btn{border:1px solid rgba(255,255,255,.28);background:rgba(239,68,68,.82);color:#ffffff;border-radius:10px;padding:6px 12px;font-size:18px;font-weight:800;cursor:pointer;white-space:nowrap}
+.reset-btn:hover{filter:brightness(1.1)}
+.reset-btn:disabled{opacity:.6;cursor:wait}
 .body{flex:1;min-height:0;position:relative;display:flex;flex-direction:column}
 .pane{flex:1;min-height:0;display:none;flex-direction:column}
 .pane.active{display:flex}
@@ -1117,7 +1127,7 @@ html,body{width:100%;height:100%;margin:0;padding:0;background:transparent !impo
 .state-tag.loaded{background:rgba(22,163,74,.92);border-color:#86efac;color:#ffffff}
 .state-tag.empty{background:rgba(234,88,12,.92);border-color:#fed7aa;color:#ffffff}
 </style></head><body><main class="shell">
-<header class="bar"><div class="tabs"><button class="tab" data-tab="stream">Live Stream</button><button class="tab" data-tab="laps">Lap Counts</button></div><span id="state-badge" class="badge warn">CONNECTING</span></header>
+<header class="bar"><div class="tabs"><button class="tab" data-tab="stream">Live Stream</button><button class="tab" data-tab="laps">Lap Counts</button></div><div style="display:flex;align-items:center;gap:8px"><button id="reset-laps" class="reset-btn" type="button">RESET LAPS</button><span id="state-badge" class="badge warn">CONNECTING</span></div></header>
 <div class="body">
   <section id="pane-stream" class="pane"><div class="stream-wrap"><img id="cam" alt="Truck detection live stream"><div id="stream-msg" class="stream-msg">Connecting to TruckWatch…</div><div id="stream-overlay" class="stream-overlay"></div></div></section>
   <section id="pane-laps" class="pane laps-pane">
@@ -1184,6 +1194,11 @@ async function pollStatus(){
   }
   setTimeout(pollStatus,600);
 }
+$("reset-laps").onclick=async()=>{
+  const b=$("reset-laps");b.disabled=true;
+  try{const r=await fetch(basePath+"/reset",{method:"POST"});if(r.ok)await pollStatus();}
+  finally{b.disabled=false;}
+};
 pollFrame();pollStatus();
 </script></body></html>"""
                 self.reply(200, widget_body.encode("utf-8"), "text/html; charset=utf-8")
@@ -1241,8 +1256,25 @@ pollFrame();pollStatus();
         def do_POST(self):
             origin = self.headers.get("Origin", "")
             host = self.headers.get("Host", "")
-            if self.path != "/zones" or (origin and host and origin != f"http://{host}"):
+            if origin and host and origin != f"http://{host}":
                 self.reply(403, {"error": "Invalid request origin."})
+                return
+            if self.path == "/reset":
+                laps = store.reset()
+                if token and config.get("api_url"):
+                    try:
+                        requests.post(
+                            config["api_url"].rstrip("/") + "/reset",
+                            json={"device_id": config["device_id"]},
+                            headers={"X-Device-Token": token},
+                            timeout=(2, 4),
+                        )
+                    except requests.RequestException:
+                        pass
+                self.reply(200, {"laps": laps})
+                return
+            if self.path != "/zones":
+                self.reply(403, {"error": "Invalid request path."})
                 return
             try:
                 length = int(self.headers.get("Content-Length", "0"))
@@ -1311,7 +1343,7 @@ def main():
                                         args=(config, token, stop, events), daemon=True))
     last_upload = store.snapshot()
     last_states = store.state_snapshot()
-    server = start_feed_server(previews, preview_lock, store, config, args.config.resolve())
+    server = start_feed_server(previews, preview_lock, store, config, args.config.resolve(), token=token)
     for worker in workers:
         worker.start()
     next_upload = 0
