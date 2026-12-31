@@ -1086,6 +1086,97 @@ async function refresh(){
 setInterval(refresh,600);refresh();
 </script></body></html>"""
                 self.reply(200, body.encode(), "text/html; charset=utf-8")
+            elif url.path in ("/widget", "/widget/"):
+                widget_body = r"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TruckWatch Widget</title><style>
+*{box-sizing:border-box}
+html,body{width:100%;height:100%;margin:0;padding:0;background:transparent !important;color:#f8fafc;font:20px/1.3 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;overflow:hidden;display:flex;align-items:center;justify-content:center}
+.shell{width:100%;height:100%;display:flex;flex-direction:column;background:rgba(15,23,42,.62);backdrop-filter:blur(14px) saturate(160%);-webkit-backdrop-filter:blur(14px) saturate(160%);border:1px solid rgba(148,163,184,.38);border-radius:16px;overflow:hidden;box-shadow:0 10px 28px rgba(0,0,0,.45)}
+.bar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 14px;border-bottom:1px solid rgba(255,255,255,.14);flex-shrink:0}
+.tabs{display:flex;gap:8px}
+.tab{border:1px solid rgba(255,255,255,.22);background:rgba(255,255,255,.08);color:#cbd5e1;border-radius:10px;padding:7px 14px;font-size:20px;font-weight:800;letter-spacing:.03em;cursor:pointer;text-transform:uppercase}
+.tab.active{background:#f8fafc;color:#0f172a;border-color:#f8fafc}
+.badge{padding:5px 12px;border-radius:999px;font-size:18px;font-weight:800;letter-spacing:.03em;text-transform:uppercase;background:rgba(34,197,94,.22);color:#86efac;border:1px solid rgba(34,197,94,.45);white-space:nowrap}
+.badge.warn{background:rgba(239,68,68,.24);color:#fecaca;border-color:rgba(239,68,68,.55)}
+.body{flex:1;min-height:0;position:relative;display:flex;flex-direction:column}
+.pane{flex:1;min-height:0;display:none;flex-direction:column}
+.pane.active{display:flex}
+.stream-wrap{flex:1;min-height:0;background:#090d16;display:flex;align-items:center;justify-content:center;position:relative}
+.stream-wrap img{width:100%;height:100%;object-fit:contain;display:block}
+.stream-msg{position:absolute;inset:auto 12px 12px 12px;text-align:center;font-size:20px;font-weight:700;color:#e2e8f0;text-shadow:0 1px 4px #000}
+.laps-pane{padding:12px 14px;overflow-y:auto}
+.laps-table{width:100%;border-collapse:collapse;font-size:20px}
+.laps-table th{text-align:left;padding:10px 12px;font-size:16px;font-weight:800;color:#94a3b8;text-transform:uppercase;border-bottom:1px solid rgba(255,255,255,.16)}
+.laps-table td{padding:12px;font-size:22px;font-weight:700;color:#f8fafc;border-bottom:1px solid rgba(255,255,255,.1);font-variant-numeric:tabular-nums}
+.laps-table td.count{font-size:28px;font-weight:800;color:#ffffff}
+.state-tag{display:inline-block;padding:4px 10px;border-radius:8px;font-size:18px;font-weight:800;background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.22)}
+.state-tag.loaded{background:rgba(34,197,94,.24);border-color:rgba(34,197,94,.5);color:#bbf7d0}
+</style></head><body><main class="shell">
+<header class="bar"><div class="tabs"><button class="tab" data-tab="stream">Live Stream</button><button class="tab" data-tab="laps">Lap Counts</button></div><span id="state-badge" class="badge warn">CONNECTING</span></header>
+<div class="body">
+  <section id="pane-stream" class="pane"><div class="stream-wrap"><img id="cam" alt="Truck detection live stream"><div id="stream-msg" class="stream-msg">Connecting to TruckWatch…</div></div></section>
+  <section id="pane-laps" class="pane laps-pane">
+    <table class="laps-table"><thead><tr><th>Level</th><th>Laps</th><th>State</th></tr></thead><tbody id="rows"><tr><td colspan="3">Loading…</td></tr></tbody></table>
+  </section>
+</div></main>
+<script>
+const $=id=>document.getElementById(id);
+const params=new URLSearchParams(location.search);
+let currentTab=(params.get("tab")==="laps"||params.get("tab")==="counts")?"laps":"stream";
+function setTab(tab){
+  currentTab=(tab==="laps"||tab==="counts")?"laps":"stream";
+  document.querySelectorAll(".tab").forEach(b=>b.classList.toggle("active",b.dataset.tab===currentTab));
+  $("pane-stream").classList.toggle("active",currentTab==="stream");
+  $("pane-laps").classList.toggle("active",currentTab==="laps");
+}
+document.querySelectorAll(".tab").forEach(b=>{b.onclick=()=>setTab(b.dataset.tab);});
+setTab(currentTab);
+const basePath=location.pathname.replace(/\/widget\/?$/,"");
+let frameLoading=false;
+async function pollFrame(){
+  if(currentTab==="stream"&&!frameLoading){
+    frameLoading=true;
+    try{
+      const r=await fetch(basePath+"/frame.jpg?t="+Date.now(),{cache:"no-store"});
+      if(!r.ok)throw new Error("Stream unavailable");
+      const url=URL.createObjectURL(await r.blob());
+      const img=$("cam"),prev=img.dataset.url;
+      img.src=url;img.dataset.url=url;
+      if(prev)URL.revokeObjectURL(prev);
+      $("stream-msg").textContent="";
+    }catch(_e){$("stream-msg").textContent="Waiting for camera stream…";}
+    finally{frameLoading=false;}
+  }
+  setTimeout(pollFrame,180);
+}
+async function pollStatus(){
+  try{
+    const r=await fetch(basePath+"/status",{cache:"no-store"});
+    if(!r.ok)throw new Error();
+    const s=await r.json();
+    const badge=$("state-badge");
+    if(s.camera_online){badge.className="badge";badge.textContent="LIVE";}
+    else{badge.className="badge warn";badge.textContent="CAMERA OFFLINE";}
+    const tbody=$("rows");tbody.replaceChildren();
+    for(const [k,v] of Object.entries(s.laps||{})){
+      const tr=document.createElement("tr");
+      const td1=document.createElement("td");td1.textContent="Level "+k;
+      const td2=document.createElement("td");td2.className="count";td2.textContent=v;
+      const td3=document.createElement("td");
+      const raw=s.live?.[k]||"";
+      const label=({LOADED:"Load truck",EMPTY:"Empty truck","SETUP REQUIRED":"Adjust zone"})[raw]||"Waiting";
+      const sp=document.createElement("span");sp.className="state-tag"+(raw==="LOADED"?" loaded":"");sp.textContent=label;
+      td3.appendChild(sp);
+      tr.append(td1,td2,td3);tbody.appendChild(tr);
+    }
+  }catch(_e){
+    const badge=$("state-badge");badge.className="badge warn";badge.textContent="OFFLINE";
+  }
+  setTimeout(pollStatus,600);
+}
+pollFrame();pollStatus();
+</script></body></html>"""
+                self.reply(200, widget_body.encode("utf-8"), "text/html; charset=utf-8")
             elif url.path == "/status":
                 with lock:
                     raw = previews.get("raw")
