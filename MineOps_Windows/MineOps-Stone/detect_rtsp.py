@@ -734,7 +734,7 @@ class Detector:
 
 
 
-WIDGET_HTML = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+WIDGET_HTML = r"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>StoneWatch Widget</title><style>
 *{box-sizing:border-box}
 html,body{width:100%;height:100%;margin:0;padding:0;background:transparent !important;color:#f8fafc;font:20px/1.3 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;overflow:hidden;display:flex;align-items:center;justify-content:center}
@@ -752,36 +752,30 @@ html,body{width:100%;height:100%;margin:0;padding:0;background:transparent !impo
 .stream-wrap{flex:1;min-height:0;background:#090d16;display:flex;align-items:center;justify-content:center;position:relative}
 .stream-wrap img{width:100%;height:100%;object-fit:contain;display:block}
 .stream-msg{position:absolute;inset:auto 12px 12px 12px;text-align:center;font-size:20px;font-weight:700;color:#e2e8f0;text-shadow:0 1px 4px #000}
-.alerts-pane{padding:12px 14px;gap:10px;overflow:hidden}
-.summary{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;flex-shrink:0}
-.stat{padding:10px 12px;border-radius:12px;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.16)}
-.stat small{display:block;font-size:16px;font-weight:700;color:#cbd5e1;text-transform:uppercase}
-.stat b{display:block;margin-top:2px;font-size:28px;font-weight:800;color:#ffffff}
-.banner{padding:10px 14px;border-radius:10px;background:rgba(239,68,68,.28);border:1px solid rgba(239,68,68,.65);color:#fecaca;font-size:20px;font-weight:800;flex-shrink:0}
+.alerts-pane{padding:10px 12px;overflow:hidden}
 .list{flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:8px;padding-right:2px}
-.alert-item{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border-radius:10px;background:rgba(255,255,255,.08);border:1px solid rgba(239,68,68,.4)}
-.alert-item strong{font-size:20px;color:#fecaca}
-.alert-item span{font-size:20px;color:#e2e8f0;white-space:nowrap}
+.hist-table{width:100%;border-collapse:collapse;font-size:20px}
+.hist-table th{text-align:left;padding:8px 10px;font-size:15px;font-weight:800;color:#94a3b8;text-transform:uppercase;border-bottom:1px solid rgba(255,255,255,.16);position:sticky;top:0;background:rgba(15,23,42,.92)}
+.hist-table td{padding:9px 10px;font-size:20px;font-weight:600;color:#f8fafc;border-bottom:1px solid rgba(255,255,255,.1);white-space:nowrap}
+.hist-table td.id{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;color:#cbd5e1}
 .empty{margin:auto;color:#cbd5e1;font-size:20px;text-align:center}
 </style></head><body><main class="shell">
-<header class="bar"><div class="tabs"><button class="tab" data-tab="stream">Live Stream</button><button class="tab" data-tab="alerts">Alerts</button></div><span id="state-badge" class="badge warn">CONNECTING</span></header>
+<header class="bar"><div class="tabs"><button class="tab" data-tab="stream">Live Stream</button><button class="tab" data-tab="history" id="hist-tab">Detection History</button></div><span id="state-badge" class="badge warn">CONNECTING</span></header>
 <div class="body">
   <section id="pane-stream" class="pane"><div class="stream-wrap"><img id="cam" alt="Stone detection live stream"><div id="stream-msg" class="stream-msg">Connecting to StoneWatch…</div></div></section>
-  <section id="pane-alerts" class="pane alerts-pane">
-    <div id="live-banner" class="banner" hidden>STONE DETECTED ON CONVEYOR</div>
-    <div class="summary"><div class="stat"><small>Today Alerts</small><b id="today-count">—</b></div><div class="stat"><small>Total Detections</small><b id="total-count">—</b></div></div>
-    <div id="alert-list" class="list"><div class="empty">Loading alerts…</div></div>
+  <section id="pane-history" class="pane alerts-pane">
+    <div id="hist-list" class="list"><div class="empty">Loading history…</div></div>
   </section>
 </div></main>
 <script>
 const $=id=>document.getElementById(id);
 const params=new URLSearchParams(location.search);
-let currentTab=params.get("tab")==="alerts"?"alerts":"stream";
+let currentTab=(params.get("tab")==="history"||params.get("tab")==="alerts")?"history":"stream";
 function setTab(tab){
-  currentTab=tab==="alerts"?"alerts":"stream";
+  currentTab=(tab==="history"||tab==="alerts")?"history":"stream";
   document.querySelectorAll(".tab").forEach(b=>b.classList.toggle("active",b.dataset.tab===currentTab));
   $("pane-stream").classList.toggle("active",currentTab==="stream");
-  $("pane-alerts").classList.toggle("active",currentTab==="alerts");
+  $("pane-history").classList.toggle("active",currentTab==="history");
 }
 document.querySelectorAll(".tab").forEach(b=>{b.onclick=()=>setTab(b.dataset.tab);});
 setTab(currentTab);
@@ -804,13 +798,12 @@ async function pollFrame(){
   setTimeout(pollFrame,160);
 }
 function fmtIst(utc){
-  try{return new Date(utc).toLocaleTimeString("en-IN",{timeZone:"Asia/Kolkata",hour12:false})+" IST";}catch{return utc||"";}
+  try{return new Date(utc).toLocaleString("en-IN",{timeZone:"Asia/Kolkata",day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit",second:"2-digit",hour12:false});}catch{return utc||"";}
 }
 async function pollInfo(){
   try{
-    const [stR,spR,evR]=await Promise.all([
+    const [stR,evR]=await Promise.all([
       fetch(basePath+"/status",{cache:"no-store"}),
-      fetch(basePath+"/stats",{cache:"no-store"}),
       fetch(basePath+"/events",{cache:"no-store"})
     ]);
     if(stR.ok){
@@ -818,26 +811,21 @@ async function pollInfo(){
       const badge=$("state-badge");
       if(st.state==="present"||st.state==="stone"){
         badge.className="badge alert";badge.textContent="STONE DETECTED";
-        $("live-banner").hidden=false;
       }else if(st.state==="unknown"){
         badge.className="badge warn";badge.textContent="OFFLINE / STALE";
-        $("live-banner").hidden=true;
       }else{
         badge.className="badge";badge.textContent="PROCESSING · LIVE";
-        $("live-banner").hidden=true;
       }
     }
-    if(spR.ok){
-      const sp=await spR.json();
-      $("today-count").textContent=sp.today_count??0;
-      $("total-count").textContent=sp.event_count??sp.count??0;
-    }
     if(evR.ok){
-      const evs=(await evR.json()).slice(0,25);
-      const list=$("alert-list");
-      if(!evs.length){list.innerHTML='<div class="empty">No stone alerts yet.</div>';}
+      const evs=await evR.json();
+      $("hist-tab").textContent="Detection History ("+evs.length+")";
+      const list=$("hist-list");
+      if(!evs.length){list.innerHTML='<div class="empty">No detection history yet.</div>';}
       else{
-        list.innerHTML=evs.map(e=>'<div class="alert-item"><strong>Stone detected'+(e.confidence!=null?' · '+Math.round(Number(e.confidence)*100)+'%':'')+'</strong><span>'+fmtIst(e.utc)+'</span></div>').join("");
+        list.innerHTML='<table class="hist-table"><thead><tr><th>ID</th><th>Time · IST</th><th>Observation</th><th>Conf</th></tr></thead><tbody>'+
+          evs.slice(0,50).map(e=>'<tr><td class="id">'+String(e.id||"").slice(0,8).toUpperCase()+'</td><td>'+fmtIst(e.utc)+'</td><td>Stone appearance</td><td>'+Math.round(Number(e.confidence||0)*100)+'%</td></tr>').join("")+
+          '</tbody></table>';
       }
     }
   }catch(_e){}
