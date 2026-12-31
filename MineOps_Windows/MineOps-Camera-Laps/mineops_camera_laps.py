@@ -603,6 +603,13 @@ class Gate:
                 self.armed=True
                 self.present=None
             return False
+        if state=="PASSING":
+            self.hits=0
+            if self.clear is None:self.clear=now
+            if not self.armed and now-self.clear>=1.5:
+                self.armed=True
+                self.present=None
+            return False
         if self.present is None:
             self.label="UNDETECTED"
             self.present=now

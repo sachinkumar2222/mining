@@ -1273,6 +1273,7 @@ def receive_truck_laps():
             return error("Invalid truck_states.", 400)
 
     # Serialize the read and update so concurrent retries cannot credit the same laps.
+    db.session.rollback()
     db.session.execute(text("BEGIN IMMEDIATE"))
     updated_at = now_ist()
     new_laps = 0
