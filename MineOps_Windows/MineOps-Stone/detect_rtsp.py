@@ -785,12 +785,13 @@ function setTab(tab){
 }
 document.querySelectorAll(".tab").forEach(b=>{b.onclick=()=>setTab(b.dataset.tab);});
 setTab(currentTab);
+const basePath=location.pathname.replace(/\/widget\/?$/,"");
 let frameLoading=false;
 async function pollFrame(){
   if(currentTab==="stream"&&!frameLoading){
     frameLoading=true;
     try{
-      const r=await fetch("./frame.jpg?t="+Date.now(),{cache:"no-store"});
+      const r=await fetch(basePath+"/frame.jpg?t="+Date.now(),{cache:"no-store"});
       if(!r.ok)throw new Error("Stream unavailable");
       const url=URL.createObjectURL(await r.blob());
       const img=$("cam"),prev=img.dataset.url;
@@ -808,9 +809,9 @@ function fmtIst(utc){
 async function pollInfo(){
   try{
     const [stR,spR,evR]=await Promise.all([
-      fetch("./status",{cache:"no-store"}),
-      fetch("./stats",{cache:"no-store"}),
-      fetch("./events",{cache:"no-store"})
+      fetch(basePath+"/status",{cache:"no-store"}),
+      fetch(basePath+"/stats",{cache:"no-store"}),
+      fetch(basePath+"/events",{cache:"no-store"})
     ]);
     if(stR.ok){
       const st=await stR.json();
@@ -882,7 +883,7 @@ def server_for(detector):
 
                 self.send((BASE/'dashboard.html').read_bytes(),'text/html; charset=utf-8')
 
-            elif path=='/widget':
+            elif path in ('/widget', '/widget/'):
 
                 self.send(WIDGET_HTML,'text/html; charset=utf-8')
 
