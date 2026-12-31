@@ -1743,7 +1743,7 @@ async function refresh(){
         if(r.ok){const j=await r.json();tIn.value=j.data?.target_tonnes??1000;}
       };
       content.appendChild(form);
-      status.hidden=false;if(!status.textContent)status.textContent="Ready";
+      status.textContent="";status.hidden=true;
       if(window.parent!==window)window.parent.postMessage({type:"mineops-widget",widget,status:"connected",count:1},"*");
       return;
     }
