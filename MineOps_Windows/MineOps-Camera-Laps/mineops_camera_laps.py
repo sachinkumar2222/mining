@@ -1103,7 +1103,11 @@ html,body{width:100%;height:100%;margin:0;padding:0;background:transparent !impo
 .pane.active{display:flex}
 .stream-wrap{flex:1;min-height:0;background:#090d16;display:flex;align-items:center;justify-content:center;position:relative}
 .stream-wrap img{width:100%;height:100%;object-fit:contain;display:block}
-.stream-msg{position:absolute;inset:auto 12px 12px 12px;text-align:center;font-size:20px;font-weight:700;color:#e2e8f0;text-shadow:0 1px 4px #000}
+.stream-msg{position:absolute;inset:auto 12px 54px 12px;text-align:center;font-size:20px;font-weight:700;color:#e2e8f0;text-shadow:0 1px 4px #000}
+.stream-overlay{position:absolute;left:10px;right:10px;bottom:10px;display:flex;flex-wrap:wrap;gap:8px;justify-content:center;pointer-events:none}
+.lvl-pill{padding:6px 12px;border-radius:10px;background:rgba(15,23,42,.78);border:1px solid rgba(255,255,255,.22);color:#e2e8f0;font-size:20px;font-weight:800;backdrop-filter:blur(8px)}
+.lvl-pill.loaded{background:rgba(22,163,74,.82);border-color:#86efac;color:#ffffff}
+.lvl-pill.empty{background:rgba(217,119,6,.82);border-color:#fde68a;color:#ffffff}
 .laps-pane{padding:12px 14px;overflow-y:auto}
 .laps-table{width:100%;border-collapse:collapse;font-size:20px}
 .laps-table th{text-align:left;padding:10px 12px;font-size:16px;font-weight:800;color:#94a3b8;text-transform:uppercase;border-bottom:1px solid rgba(255,255,255,.16)}
@@ -1111,10 +1115,11 @@ html,body{width:100%;height:100%;margin:0;padding:0;background:transparent !impo
 .laps-table td.count{font-size:28px;font-weight:800;color:#ffffff}
 .state-tag{display:inline-block;padding:4px 10px;border-radius:8px;font-size:18px;font-weight:800;background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.22)}
 .state-tag.loaded{background:rgba(34,197,94,.24);border-color:rgba(34,197,94,.5);color:#bbf7d0}
+.state-tag.empty{background:rgba(245,158,11,.24);border-color:rgba(245,158,11,.5);color:#fde68a}
 </style></head><body><main class="shell">
 <header class="bar"><div class="tabs"><button class="tab" data-tab="stream">Live Stream</button><button class="tab" data-tab="laps">Lap Counts</button></div><span id="state-badge" class="badge warn">CONNECTING</span></header>
 <div class="body">
-  <section id="pane-stream" class="pane"><div class="stream-wrap"><img id="cam" alt="Truck detection live stream"><div id="stream-msg" class="stream-msg">Connecting to TruckWatch…</div></div></section>
+  <section id="pane-stream" class="pane"><div class="stream-wrap"><img id="cam" alt="Truck detection live stream"><div id="stream-msg" class="stream-msg">Connecting to TruckWatch…</div><div id="stream-overlay" class="stream-overlay"></div></div></section>
   <section id="pane-laps" class="pane laps-pane">
     <table class="laps-table"><thead><tr><th>Level</th><th>Laps</th><th>State</th></tr></thead><tbody id="rows"><tr><td colspan="3">Loading…</td></tr></tbody></table>
   </section>
@@ -1157,17 +1162,22 @@ async function pollStatus(){
     const badge=$("state-badge");
     if(s.camera_online){badge.className="badge";badge.textContent="LIVE";}
     else{badge.className="badge warn";badge.textContent="CAMERA OFFLINE";}
-    const tbody=$("rows");tbody.replaceChildren();
+    const tbody=$("rows"),overlay=$("stream-overlay");
+    tbody.replaceChildren();overlay.replaceChildren();
     for(const [k,v] of Object.entries(s.laps||{})){
+      const raw=s.live?.[k]||"";
+      const label=({LOADED:"LOADED",EMPTY:"EMPTY","SETUP REQUIRED":"ADJUST ZONE"})[raw]||"WAITING";
+      const cls=raw==="LOADED"?" loaded":(raw==="EMPTY"?" empty":"");
       const tr=document.createElement("tr");
       const td1=document.createElement("td");td1.textContent="Level "+k;
       const td2=document.createElement("td");td2.className="count";td2.textContent=v;
       const td3=document.createElement("td");
-      const raw=s.live?.[k]||"";
-      const label=({LOADED:"Load truck",EMPTY:"Empty truck","SETUP REQUIRED":"Adjust zone"})[raw]||"Waiting";
-      const sp=document.createElement("span");sp.className="state-tag"+(raw==="LOADED"?" loaded":"");sp.textContent=label;
+      const sp=document.createElement("span");sp.className="state-tag"+cls;sp.textContent=label;
       td3.appendChild(sp);
       tr.append(td1,td2,td3);tbody.appendChild(tr);
+      const pill=document.createElement("span");pill.className="lvl-pill"+cls;
+      pill.textContent="L"+k+": "+label+" ("+v+")";
+      overlay.appendChild(pill);
     }
   }catch(_e){
     const badge=$("state-badge");badge.className="badge warn";badge.textContent="OFFLINE";
